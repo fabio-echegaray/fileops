@@ -256,6 +256,8 @@
          file was missing, crashing save_metadata_to_disk(); now set in the error branch.
     37.  MicroManager's "no calibration" sentinel (XResolution = 2**32-1) was read
          as 429496.73 px/um; now treated as uncalibrated with a 1.0 fallback.
+    68.  OME images without PhysicalSizeX/Y crashed ome_image_info() with float(None);
+         now 1.0 um/px + warning, like #37. Test added. (Resolved 2026-10-14.)
     41.  OME-TIFFs from bioformats/Fiji failed to load (Timedelta, plane keys,
          histogram, double init); all fixed. (Resolved 2026-09-24.)
     41c. Follow-ups: generic ImageJ-hyperstack fallback when md_ome is None,
@@ -340,5 +342,5 @@
   Maintenance:   1  (#16)
 
   Open items:    10  (#12, #14, #16, #25, #26, #27, #29, #33, #50, #55)
-  Resolved:      55  (archive above)
-  Last point:    67
+  Resolved:      56  (archive above)
+  Last point:    68
