@@ -149,7 +149,7 @@ class SharedStateZProjectionMixin:
 
                 self.log.spam(
                     f"not yet... frame:{frame} channel:{channel} ∆T:{t_end - t_start:0.1f}({timeout_s}) state:{state}")
-                time.sleep(2)
+                time.sleep(0.05)
                 ckeyelem = self._zcache_state[key]
                 state = ckeyelem['state']
                 t_end = time.time()
@@ -203,7 +203,7 @@ def _zproject(image_file, zstate, priority, lock, sem):
             image_file.log.debug(f"Z-project thread loop will wait for images to be consumed. "
                                  f"Currently there are {imgs_done} images in queue out of  list of {len(priority)}. "
                                  f"Keys waiting: {keys_waiting}")
-            time.sleep(10)
+            time.sleep(0.25)
 
             lock.acquire()
             imgs_done = np.sum([1 for key, item in zstate.items() if item['state'] == 'done'])
