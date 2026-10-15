@@ -114,7 +114,8 @@ class PhotoBleachProcessor(ImageProcessor):
         self.log.info("Fitting function for photobleach correction.")
 
         if self._pb_df is None:
-            if (data_len := len(self.photobleach_dict["data"])) < self.imf.n_frames:
+            # an empty data list has no "channel" column to sort by, whatever n_frames the metadata reports
+            if (data_len := len(self.photobleach_dict["data"])) == 0 or data_len < self.imf.n_frames:
                 self.photobleach_dict["model"]["status"] = "not enough data"
                 return
 
