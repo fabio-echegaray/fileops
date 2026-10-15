@@ -1,6 +1,6 @@
 ================================================================================
   FileOps (imgfileops) — Bugs & Optimizations
-  Last updated: 2026-10-14
+  Last updated: 2026-10-15
   Status labels: [BUG] confirmed bug
                  [OPT] optimization / code quality
                  [UX]  usability / user-facing improvement
@@ -38,17 +38,6 @@
     Fix: reuse fileops.logger.set_log_level("DEBUG" if verbose else "INFO")
     (added 2026-10-08), the same shared helper the movierender CLI callback
     uses; call it in the *_cli wrappers when --verbose is passed.
-
----
-
---- FILE: fileops/image/_shared_zproj_state_mixin.py ---
-
-12. [BUG] lock.acquire() without timeout (lines 195, 204, 249)
-
-    Three bare acquire() calls in _zproject() can hang forever if the
-    lock is held by a crashed or stuck process.
-
-    Fix: add timeout=30 to all three calls and continue on failure.
 
 ---
 
@@ -253,6 +242,24 @@
     70.  Follow-up to #13: polling latency still throttled parallel renders (consumer
          sleep(2), producer sleep(10) while 20 projections wait, vs. 0.3 s per projection),
          ~3 frames/min on a 240-frame movie; now 0.05 s / 0.25 s, ~25 frames/min. (Resolved 2026-10-14.)
+    12.  Bare lock.acquire() calls without a timeout could wait for ever on a lock held by a crashed or
+         stuck process; all use of the shared lock now goes through _locked(), which releases it on any
+         exception and raises SharedStateTimeoutError after 120 s. (Resolved 2026-10-15, with #72.)
+    72.  Deadlock of the parallel render (12 workers + Manager idle for 11 h at the start of a movie):
+         _zprj_populate_state() filled the shared state key by key without the lock, so a worker that
+         arrived half-way looked up a key that was not there yet; the KeyError flew between the bare
+         acquire()/release() of z_projection() and the lock was never released (reproduced: 3 hangs in
+         287 rounds of 12 workers). The state is now filled in one critical section and a key that is
+         not in it raises FrameNotFoundError. Tests added. (Resolved 2026-10-15.)
+    73.  _zproject() died on any exception other than FrameNotFoundError (or on a queued key missing from
+         the state, holding the lock), leaving its key 'calculating' (the consumer waited 120 s) and its
+         semaphore permit lost for the rest of the batch; the key is now marked 'fail' with the reason,
+         which the consumer reports, and the permit is always returned. Tests added. (Resolved 2026-10-15.)
+
+  fileops/__init__.py (shared state of the render processes)
+    74.  reset_shared_state() cleared the dict and the list without the lock and kept the lock and the
+         semaphore, so a worker killed while holding either of them poisoned every later movie of a
+         folder batch; both are now replaced between renders. Test added. (Resolved 2026-10-15.)
 
   fileops/image (metadata & pixel-size calibration)
     15.  _load_metadata() never set _md_frames/_md_timestamps when the metadata
@@ -346,12 +353,12 @@
 ========================================================================
   SUMMARY
 ================================================================================
-  Bugs:          12  (#12, #27, #41, #44, #58, #59, #63, #64, #65, #66, #69, #70)
+  Bugs:          15  (#12, #27, #41, #44, #58, #59, #63, #64, #65, #66, #69, #70, #72, #73, #74)
   Optimizations: 8  (#11, #14, #25, #26, #33, #56, #57, #62)
   UX:            6  (#29, #42, #43, #50, #55, #71)
   Security:      0
   Maintenance:   1  (#16)
 
-  Open items:    10  (#12, #14, #16, #25, #26, #27, #29, #33, #50, #55)
-  Resolved:      59  (archive above)
-  Last point:    71
+  Open items:    9  (#14, #16, #25, #26, #27, #29, #33, #50, #55)
+  Resolved:      63  (archive above)
+  Last point:    74

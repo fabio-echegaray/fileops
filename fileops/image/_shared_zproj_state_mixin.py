@@ -1,3 +1,4 @@
+import contextlib
 import itertools
 import logging
 import signal
@@ -8,11 +9,33 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 import fileops
-from fileops.image.exceptions import FrameNotFoundError
+from fileops.image.exceptions import FrameNotFoundError, SharedStateTimeoutError
 from fileops.image.ops import z_projection
 
 if TYPE_CHECKING:
     from fileops.image import ImageFile
+
+# Longest wait for the lock that the render processes share. Its critical sections last a few round trips to the
+# Manager, so waiting this long means that a process died while holding it: that raises an error instead of waiting
+# for ever.
+LOCK_TIMEOUT_S = 120
+
+
+@contextlib.contextmanager
+def _locked(lock):
+    """Holds the shared lock inside a ``with`` block; it is released whatever the block raises."""
+    if not lock.acquire(timeout=LOCK_TIMEOUT_S):
+        raise SharedStateTimeoutError(f"the lock of the shared z-projection state was not available in "
+                                      f"{LOCK_TIMEOUT_S} s; a render process probably died while holding it.")
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _stop_requested():
+    is_exiting = getattr(fileops, "__THREAD_STOP_REQUESTED", None)
+    return is_exiting is not None and is_exiting.is_set()
 
 
 def exit_signal_handler(signum, frame):
@@ -49,13 +72,12 @@ class SharedStateZProjectionMixin:
 
     def _zprj_populate_state(self, projection='max', z_subset=None, as_8bit=False):
         self: ImageFile
-        if len(self._zcache_priority) > 0:
-            return
         frames = self.frame_subset if self.frame_subset is not None else self.frames
         channels = self.channel_subset if self.channel_subset is not None else self.channels
+        entries = dict()
         for f, c in itertools.product(frames, channels):
             key = f"f{f:05d}_c{c:02d}"
-            self._zcache_state[key] = {
+            entries[key] = {
                 'state':         'empty',
                 'waiting_since': None,
                 'projection':    projection,
@@ -63,7 +85,14 @@ class SharedStateZProjectionMixin:
                 '8bit':          as_8bit,
                 'image':         None
             }
-            self._zcache_priority.append(key)
+
+        # Every key goes in under the lock and in two calls instead of one call per key: a process that finds a
+        # half-filled state looks up a key that is not in it yet.
+        with _locked(self._zcache_lock):
+            if len(self._zcache_state) > 0 or len(self._zcache_priority) > 0:  # another process was first
+                return
+            self._zcache_state.update(entries)
+            self._zcache_priority.extend(list(entries))
 
     def _zprj_thread(self):
         if self._zcache_thread is not None and self._zcache_thread.is_alive():
@@ -79,6 +108,14 @@ class SharedStateZProjectionMixin:
             signal.signal(signal.SIGTERM, exit_signal_handler)
         self._zcache_thread.start()
 
+    def _zprj_element(self, key):
+        """State of a key in the shared structure; FrameNotFoundError if the key is not there."""
+        ckeyelem = self._zcache_state.get(key)
+        if ckeyelem is None:
+            raise FrameNotFoundError(f"z-projection {key} is not in the shared state: its frame or channel was not "
+                                     f"selected when the state was populated, or the state was reset meanwhile.")
+        return ckeyelem
+
     def z_projection(self, frame: int, channel: int, *args, projection='max', z_subset=None, as_8bit=False, **kwargs):
         self: ImageFile
 
@@ -91,9 +128,10 @@ class SharedStateZProjectionMixin:
         except AttributeError as e:
             return None
 
-        if self._zcache_state is None or self._zcache_priority is None:  # no cache system is currently in place
+        if self._zcache_state is None or self._zcache_priority is None or self._zcache_lock is None:
+            # no cache system is currently in place
             self.log.debug(f"no cache system is currently in place for doing z-projections "
-                             f"when invoked for frame:{frame} channel:{channel}")
+                           f"when invoked for frame:{frame} channel:{channel}")
             mdiz = z_projection(self, frame, channel, projection=projection, as_8bit=as_8bit)
             return mdiz
 
@@ -107,9 +145,8 @@ class SharedStateZProjectionMixin:
         self._zprj_thread()
 
         key = f"f{frame:05d}_c{channel:02d}"
-        self._zcache_lock.acquire()
-        ckeyelem = self._zcache_state[key]
-        self._zcache_lock.release()
+        with _locked(self._zcache_lock):
+            ckeyelem = self._zprj_element(key)
 
         if ckeyelem['state'] == 'done':
             self.log.debug(f"retrieving z-projection that was already done for frame:{frame} channel:{channel}.")
@@ -118,19 +155,17 @@ class SharedStateZProjectionMixin:
             ckeyelem['image'] = None
             ckeyelem['state'] = 'used'
 
-            self._zcache_lock.acquire()
-            self._zcache_state[key] = ckeyelem
-            self._zcache_lock.release()
+            with _locked(self._zcache_lock):
+                self._zcache_state[key] = ckeyelem
 
             return mdi
         elif ckeyelem['state'] == 'empty':
             # move key to beginning of priority list, re-adding it if it was
             # evicted by the worker's cleanup (see "freeing image at key=...")
-            self._zcache_lock.acquire()
-            if key in self._zcache_priority:
-                self._zcache_priority.remove(key)
-            self._zcache_priority.insert(0, key)
-            self._zcache_lock.release()
+            with _locked(self._zcache_lock):
+                if key in self._zcache_priority:
+                    self._zcache_priority.remove(key)
+                self._zcache_priority.insert(0, key)
             self._zprj_thread()
 
         if ckeyelem['state'] == 'calculating' or ckeyelem['state'] == 'empty':
@@ -150,27 +185,31 @@ class SharedStateZProjectionMixin:
                 self.log.spam(
                     f"not yet... frame:{frame} channel:{channel} ∆T:{t_end - t_start:0.1f}({timeout_s}) state:{state}")
                 time.sleep(0.05)
-                ckeyelem = self._zcache_state[key]
+                ckeyelem = self._zprj_element(key)
                 state = ckeyelem['state']
                 t_end = time.time()
 
-            ckeyelem = self._zcache_state[key]
+            ckeyelem = self._zprj_element(key)
             if ckeyelem['image'] is not None:
                 mdi = ckeyelem['image']
 
                 # erase image in state to preserve memory
                 ckeyelem['image'] = None
-                self._zcache_lock.acquire()
-                ckeyelem['state'] = 'used'
-                self._zcache_state[key] = ckeyelem
-                self._zcache_lock.release()
+                with _locked(self._zcache_lock):
+                    ckeyelem['state'] = 'used'
+                    self._zcache_state[key] = ckeyelem
 
                 return mdi
             else:
-                raise FrameNotFoundError
+                reason = ckeyelem.get('error') or f"not ready after {timeout_s} s"
+                raise FrameNotFoundError(f"z-projection of frame {frame} channel {channel} is not available "
+                                         f"(state {ckeyelem['state']}: {reason}).")
         else:
             self.log.debug(f"Not able to retrieve z-projection. Current state {ckeyelem['state']}")
-            raise FrameNotFoundError
+            reason = ckeyelem.get('error') or ("it was already retrieved" if ckeyelem['state'] == 'used'
+                                               else "no reason was reported")
+            raise FrameNotFoundError(f"z-projection of frame {frame} channel {channel} is not available "
+                                     f"(state {ckeyelem['state']}: {reason}).")
 
 
 def _zproject(image_file, zstate, priority, lock, sem):
@@ -178,69 +217,87 @@ def _zproject(image_file, zstate, priority, lock, sem):
         image_file.log.debug("failed attempt to run _zproject thread.")
         return
     image_file.log.debug("starting _zproject thread.")
+    try:
+        _zproject_loop(image_file, zstate, priority, lock)
+    except Exception as e:
+        import traceback
+        # the thread must not die without telling why; the consumers give up on their own after their timeout
+        image_file.log.exception("_zproject thread stopped by an unexpected error.")
+        image_file.log.error(e)
+        image_file.log.error(traceback.print_exc())
 
+    finally:
+        image_file.log.debug("bye")
+        sem.release()  # a permit that is not given back is lost until the shared state is recreated
+
+
+def _zproject_loop(image_file, zstate, priority, lock):
     while len(priority) > 0:
-        if hasattr(fileops, "__THREAD_STOP_REQUESTED"):
-            is_exiting = getattr(fileops, "__THREAD_STOP_REQUESTED")
-            if is_exiting.is_set():
-                image_file.log.debug("_zproject thread exiting...")
-                break
+        if _stop_requested():
+            image_file.log.debug("_zproject thread exiting...")
+            return
 
         image_file.log.debug(f"Z-project thread loop with objs at memory addresses: "
                              f"s_lock({hex(id(lock))}), s_state({hex(id(zstate))}), s_queue({hex(id(priority))}). "
                              f"Queue len(priority) = {len(priority)}.")
 
-        if not lock.acquire(timeout=10):
-            continue
         # wait if too many images are waiting in the queue to being used
-        imgs_done = np.sum([1 for key, item in zstate.items() if item['state'] == 'done'])
-        lock.release()
+        with _locked(lock):
+            imgs_done = np.sum([1 for key, item in zstate.items() if item['state'] == 'done'])
         while imgs_done >= 20:
-            lock.acquire()
-            keys_waiting = [key for key, item in zstate.items() if item['state'] == 'done']
-            lock.release()
+            if _stop_requested():
+                image_file.log.debug("_zproject thread exiting...")
+                return
+
+            with _locked(lock):
+                keys_waiting = [key for key, item in zstate.items() if item['state'] == 'done']
 
             image_file.log.debug(f"Z-project thread loop will wait for images to be consumed. "
                                  f"Currently there are {imgs_done} images in queue out of  list of {len(priority)}. "
                                  f"Keys waiting: {keys_waiting}")
             time.sleep(0.25)
 
-            lock.acquire()
-            imgs_done = np.sum([1 for key, item in zstate.items() if item['state'] == 'done'])
+            with _locked(lock):
+                imgs_done = np.sum([1 for key, item in zstate.items() if item['state'] == 'done'])
 
-            # cleanup unused images if they have waited for too long
-            curr_time = time.time()
-            for key in keys_waiting:
-                ckeyelem = zstate[key]
-                s_time = ckeyelem["waiting_since"]
-                if s_time is None:
-                    continue
-                if curr_time - s_time > 20:  # 20 second to wait for an image to be consumed
-                    image_file.log.debug(f"freeing image at key={key}")
-                    if key in priority:
-                        priority.remove(key)
-                    ckeyelem["state"] = "empty"
-                    ckeyelem["image"] = None
-                    ckeyelem["waiting_since"] = None
-                    zstate[key] = ckeyelem
-            lock.release()
+                # cleanup unused images if they have waited for too long
+                curr_time = time.time()
+                for key in keys_waiting:
+                    ckeyelem = zstate.get(key)
+                    if ckeyelem is None or ckeyelem['state'] != 'done':  # consumed or reset in the meantime
+                        continue
+                    s_time = ckeyelem["waiting_since"]
+                    if s_time is None:
+                        continue
+                    if curr_time - s_time > 20:  # 20 second to wait for an image to be consumed
+                        image_file.log.debug(f"freeing image at key={key}")
+                        if key in priority:
+                            priority.remove(key)
+                        ckeyelem["state"] = "empty"
+                        ckeyelem["image"] = None
+                        ckeyelem["waiting_since"] = None
+                        zstate[key] = ckeyelem
 
-        if not lock.acquire(timeout=10):
-            continue
-        try:
-            zkey = priority.pop(0)
-        except IndexError:  # length of deque was zero even after checking the condition in the while loop! concurrency at its best!
-            lock.release()
-            continue
+        with _locked(lock):
+            try:
+                zkey = priority.pop(0)
+            except IndexError:  # length of deque was zero even after checking the condition in the while loop! concurrency at its best!
+                continue
 
-        fr, ch = map(lambda s: int(s[1:]), zkey.split('_'))
-        ckeyelem = zstate[zkey]
-        image_file.log.debug(f"Z-project thread loop dealing with state: {ckeyelem['state']} in frame {fr} ch {ch}.")
-        if ckeyelem['state'] == 'empty':
-            ckeyelem['state'] = 'calculating'
-            zstate[zkey] = ckeyelem
-            lock.release()
+            ckeyelem = zstate.get(zkey)
+            if ckeyelem is None:
+                image_file.log.warning(f"z-projection {zkey} was queued but is not in the shared state; skipping it.")
+                continue
+            image_file.log.debug(f"Z-project thread loop dealing with state: {ckeyelem['state']} for key {zkey}.")
+            calculate = ckeyelem['state'] == 'empty'
+            if calculate:
+                ckeyelem['state'] = 'calculating'
+                zstate[zkey] = ckeyelem
 
+        if calculate:
+            fr, ch = map(lambda s: int(s[1:]), zkey.split('_'))
+            # whatever happens to the projection, the key leaves 'calculating': a consumer is waiting for it
+            ckeyelem['state'] = 'fail'
             try:
                 ckeyelem['image'] = z_projection(image_file, frame=fr, channel=ch,
                                                  projection=ckeyelem['projection'],
@@ -248,18 +305,12 @@ def _zproject(image_file, zstate, priority, lock, sem):
                                                  as_8bit=ckeyelem['8bit'])
                 ckeyelem['state'] = 'done'
                 ckeyelem["waiting_since"] = time.time()
-
-                lock.acquire()
-                zstate[zkey] = ckeyelem
-                lock.release()
             except FrameNotFoundError as e:
-                ckeyelem['state'] = 'fail'
-
-                lock.acquire()
-                zstate[zkey] = ckeyelem
-                lock.release()
-        else:
-            lock.release()
+                ckeyelem['error'] = f"{e.__class__.__name__}: {e}"
+            except Exception as e:
+                image_file.log.exception(f"z-projection of frame {fr} channel {ch} failed.")
+                ckeyelem['error'] = f"{e.__class__.__name__}: {e}"
+            finally:
+                with _locked(lock):
+                    zstate[zkey] = ckeyelem
         del zkey
-    image_file.log.debug("bye")
-    sem.release()
