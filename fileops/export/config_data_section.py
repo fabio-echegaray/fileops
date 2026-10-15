@@ -107,7 +107,7 @@ def read_data_section(cfg_path, with_root_path: Path | None = None,
 
     img_path = resolve_media_path(cfg_path, with_root_path, Path(cfg["DATA"]["image"]))
     if not img_path.exists():
-        log.error(f"Image file {img_path} does not exist.")
+        # raise only: callers report the exception, so logging it here printed it twice
         raise FileNotFoundError(f"Image file {img_path} does not exist.")
 
     kwargs = {

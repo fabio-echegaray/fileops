@@ -287,6 +287,9 @@
          FileNotFoundError for ROI sections; now resolved as a file or section.
     42.  ROI `geometry` was pixels-only; values may now carry units
          (um/nm/mm/m) converted at parse time via pix_per_um. (Resolved 2026-09-24.)
+    71.  A missing image file was logged as ERROR and then raised with the same text, so
+         callers that log the exception (movierender folder) printed it twice; it is now
+         only raised. (Resolved 2026-10-14.)
 
   fileops/image/ops/photobleach_proc.py
     69.  Photobleach correction crashed with KeyError: 'channel' when the file metadata
@@ -345,10 +348,10 @@
 ================================================================================
   Bugs:          12  (#12, #27, #41, #44, #58, #59, #63, #64, #65, #66, #69, #70)
   Optimizations: 8  (#11, #14, #25, #26, #33, #56, #57, #62)
-  UX:            5  (#29, #42, #43, #50, #55)
+  UX:            6  (#29, #42, #43, #50, #55, #71)
   Security:      0
   Maintenance:   1  (#16)
 
   Open items:    10  (#12, #14, #16, #25, #26, #27, #29, #33, #50, #55)
-  Resolved:      58  (archive above)
-  Last point:    70
+  Resolved:      59  (archive above)
+  Last point:    71
