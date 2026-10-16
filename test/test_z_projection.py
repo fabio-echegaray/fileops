@@ -1,5 +1,6 @@
 import unittest
 import unittest.mock
+import weakref
 from collections import deque
 from types import SimpleNamespace
 
@@ -7,7 +8,7 @@ import numpy as np
 
 from fileops.image import ImageFile
 from fileops.image.exceptions import FrameNotFoundError
-from fileops.image.ops import ZProjection, zprojection_from_str, depth_field, z_volume
+from fileops.image.ops import ZProjection, zprojection_from_str, depth_field, z_volume, z_projection
 
 
 class TestZProjectionFromStr(unittest.TestCase):
@@ -181,3 +182,108 @@ class TestImageFileZProjection2DProcessors(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class _VolumeFileStub(_PlaneFileStub):
+    """Planes read from a given volume; keeps track of how many of the arrays it handed out are still alive."""
+
+    pix_per_um = um_per_pix = 1.0
+
+    def __init__(self, volume):
+        self.volume = volume
+        self.n_zstacks = len(volume)
+        self.height, self.width = volume.shape[1:3]
+        self.log = unittest.mock.MagicMock()
+        self._handed_out = list()
+        self.most_alive = 0
+
+    def _image(self, ix):
+        self.most_alive = max(self.most_alive, sum(ref() is not None for ref in self._handed_out) + 1)
+        plane = self.volume[ix].copy()
+        self._handed_out.append(weakref.ref(plane))
+        return SimpleNamespace(image=plane)
+
+
+class TestStreamedProjection(unittest.TestCase):
+    """max and min are reduced plane by plane, not by assembling the whole stack (1.4 GB for 83 planes of 2048x2048)."""
+
+    def setUp(self):
+        rng = np.random.default_rng(7)
+        self.volume = rng.integers(0, 65535, size=(20, 6, 7), dtype=np.uint16)
+
+    def test_max_equals_the_max_of_the_volume(self):
+        out = z_projection(_VolumeFileStub(self.volume), 0, 0, projection='max')
+        np.testing.assert_array_equal(out.image, np.max(self.volume, axis=0))
+        self.assertEqual(out.image.dtype, np.uint16)
+        self.assertEqual(out.reader, 'MaxProj')
+
+    def test_min_equals_the_min_of_the_volume(self):
+        out = z_projection(_VolumeFileStub(self.volume), 0, 0, projection='all-min')
+        np.testing.assert_array_equal(out.image, np.min(self.volume, axis=0))
+        self.assertEqual(out.reader, 'MinProj')
+
+    def test_z_subset(self):
+        out = z_projection(_VolumeFileStub(self.volume), 0, 0, projection='max', z_subset=[3, 4, 9])
+        np.testing.assert_array_equal(out.image, np.max(self.volume[[3, 4, 9]], axis=0))
+
+    def test_single_plane(self):
+        out = z_projection(_VolumeFileStub(self.volume[:1]), 0, 0, projection='max')
+        np.testing.assert_array_equal(out.image, self.volume[0])
+
+    def test_does_not_modify_the_planes_of_the_reader(self):
+        imf = _VolumeFileStub(self.volume)
+        before = self.volume.copy()
+        z_projection(imf, 0, 0, projection='max')
+        np.testing.assert_array_equal(self.volume, before)
+
+    def test_intensity_range_comes_from_the_projection(self):
+        out = z_projection(_VolumeFileStub(self.volume), 0, 0, projection='max')
+        self.assertEqual(out.intensity_range, [np.min(out.image), np.max(out.image)])
+
+    def test_as_8bit(self):
+        imf = _VolumeFileStub(self.volume)
+        out = z_projection(imf, 0, 0, projection='max', as_8bit=True)
+        expected = np.max(np.asarray([z_volume(imf, 0, 0, as_8bit=True)[i] for i in range(20)]), axis=0)
+        np.testing.assert_array_equal(out.image, expected)
+        self.assertEqual(out.image.dtype, np.uint8)
+
+    def test_planes_of_different_dtype_are_promoted_like_the_volume(self):
+        imf = _VolumeFileStub(self.volume)
+        imf.volume = [self.volume[0].astype(np.uint8) % 200] + [p for p in self.volume[1:]]
+        expected = np.max(np.asarray(imf.volume), axis=0)
+        out = z_projection(imf, 0, 0, projection='max')
+        np.testing.assert_array_equal(out.image, expected)
+        self.assertEqual(out.image.dtype, expected.dtype)
+
+    def test_float_planes_propagate_nan_like_numpy(self):
+        vol = self.volume.astype(float)
+        vol[5, 2, 3] = np.nan
+        out = z_projection(_VolumeFileStub(vol), 0, 0, projection='max')
+        np.testing.assert_array_equal(out.image, np.max(vol, axis=0))
+
+    def test_empty_subset_raises(self):
+        with self.assertRaises(FrameNotFoundError):
+            z_projection(_VolumeFileStub(self.volume), 0, 0, projection='max', z_subset=[])
+
+    def test_planes_of_different_shape_raise(self):
+        imf = _VolumeFileStub(self.volume)
+        imf.volume = [self.volume[0], self.volume[1][:3]]
+        imf.n_zstacks = 2
+        with self.assertRaises(FrameNotFoundError):
+            z_projection(imf, 0, 0, projection='max')
+
+    def test_only_a_couple_of_planes_are_alive_at_once(self):
+        imf = _VolumeFileStub(self.volume)
+        z_projection(imf, 0, 0, projection='max')
+        self.assertLessEqual(imf.most_alive, 3)   # the volume of 20 planes keeps all of them
+
+    def test_the_volume_still_holds_every_plane(self):
+        imf = _VolumeFileStub(self.volume)
+        z_volume(imf, 0, 0)
+        self.assertEqual(imf.most_alive, 20)
+
+    def test_other_projections_still_use_the_volume(self):
+        for name, fn in (('mean', np.mean), ('std', np.std), ('median', np.median), ('sum', np.sum)):
+            with self.subTest(name):
+                out = z_projection(_VolumeFileStub(self.volume), 0, 0, projection=name)
+                np.testing.assert_array_equal(out.image, fn(self.volume, axis=0))

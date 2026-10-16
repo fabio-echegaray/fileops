@@ -25,16 +25,16 @@ def depth_field(im_vol: np.ndarray) -> np.ndarray:
     return z_idx / (n_z - 1)
 
 
-def _read_planes(img_file, frame: int, channel: int, z_subset=None, as_8bit=False) -> list:
-    """Read the z-planes of one channel+frame into a list of arrays."""
-    images = list()
+def _iter_planes(img_file, frame: int, channel: int, z_subset=None, as_8bit=False):
+    """Yield the z-planes of one channel+frame, reading one plane at a time."""
     zstack = z_subset if z_subset is not None and isinstance(z_subset, Iterable) else range(img_file.n_zstacks)
     for zs in zstack:
         try:
-            if img_file.ix_at(channel, zs, frame) is not None:
-                plane = img_file.plane_at(channel, zs, frame)
-                img = img_file._image(plane).image
-                images.append(to_8bit.to_8bit(img) if as_8bit else img)
+            if img_file.ix_at(channel, zs, frame) is None:
+                continue
+            plane = img_file.plane_at(channel, zs, frame)
+            img = img_file._image(plane).image
+            img = to_8bit.to_8bit(img) if as_8bit else img
         except FrameNotFoundError as e:
             img_file.log.error(f"image at t={frame} c={channel} z={zs} not found in file")
             raise e
@@ -47,7 +47,12 @@ def _read_planes(img_file, frame: int, channel: int, z_subset=None, as_8bit=Fals
             img_file.log.error(f"internal class error at t={frame} c={channel} z={zs} (error raised was: {str(e)}).")
             raise FrameNotFoundError(
                 f"internal class error at t={frame} c={channel} z={zs} (error raised was: {str(e)}).")
-    return images
+        yield img
+
+
+def _read_planes(img_file, frame: int, channel: int, z_subset=None, as_8bit=False) -> list:
+    """Read the z-planes of one channel+frame into a list of arrays."""
+    return list(_iter_planes(img_file, frame, channel, z_subset=z_subset, as_8bit=as_8bit))
 
 
 def z_volume(img_file, frame: int, channel: int, z_subset=None, as_8bit=False) -> np.ndarray:
@@ -70,32 +75,64 @@ def z_volume(img_file, frame: int, channel: int, z_subset=None, as_8bit=False) -
         raise FrameNotFoundError
 
 
+# projections that are a running reduction of the planes: they do not need the whole stack in memory
+_STREAMED_PROJECTIONS = {
+    ZProjection.MAX: (np.maximum, 'MaxProj'),
+    ZProjection.MIN: (np.minimum, 'MinProj'),
+}
+
+
+def _reduce_planes(img_file, frame: int, channel: int, ufunc, z_subset=None, as_8bit=False) -> np.ndarray:
+    """Reduce the z-planes of one channel+frame with ``ufunc`` (``np.maximum``/``np.minimum``) one plane at a time.
+
+    Gives what reducing the volume of ``z_volume`` along z gives, but only the running result and the plane that is
+    being read are in memory. The volume needs the whole stack, and a copy of it when it is assembled: 1.4 GB for 83
+    planes of 2048x2048 uint16, in every one of the render workers at the same time.
+    """
+    result, n_planes = None, 0
+    for plane in _iter_planes(img_file, frame, channel, z_subset=z_subset, as_8bit=as_8bit):
+        n_planes += 1
+        if result is None:
+            result = np.array(plane)  # a copy: the reader may hand out a cached or read-only array
+            continue
+        try:
+            if plane.dtype != result.dtype:  # promote as assembling the volume does
+                result = result.astype(np.result_type(result.dtype, plane.dtype))
+            ufunc(result, plane, out=result)
+        except ValueError as e:  # planes of different shapes
+            img_file.log.error(e)
+            raise FrameNotFoundError
+    img_file.log.debug(f"retrieved {n_planes} images at frame {frame}")
+    if n_planes == 0:
+        img_file.log.error(f"not able to read a z-stack at t={frame} c={channel}")
+        raise FrameNotFoundError(f"z_volume was not able to assemble a z-stack at t={frame} c={channel}")
+    return result
+
+
 def z_projection(img_file, frame: int, channel: int, projection='max', z_subset=None, as_8bit=False) -> MetadataImage:
     img_file.log.debug(f"executing z-{projection}-projection of frame {frame} and channel {channel}")
 
-    im_vol = z_volume(img_file, frame, channel, z_subset=z_subset, as_8bit=as_8bit)
     _reader = 'def_proj'
     zprj = zprojection_from_str(projection) if type(projection) == str else projection
-    if zprj == ZProjection.MAX:
-        _reader = 'MaxProj'
-        im_proj = np.max(im_vol, axis=0)
-    elif zprj == ZProjection.MIN:
-        _reader = 'MinProj'
-        im_proj = np.min(im_vol, axis=0)
-    elif zprj == ZProjection.SUM:
-        _reader = 'SumProj'
-        im_proj = np.sum(im_vol, axis=0)
-    elif zprj == ZProjection.STD:
-        _reader = 'StdDevProj'
-        im_proj = np.std(im_vol, axis=0)
-    elif zprj == ZProjection.MEAN:
-        _reader = 'AvgProj'
-        im_proj = np.mean(im_vol, axis=0)
-    elif zprj == ZProjection.MEDIAN:
-        _reader = 'MedianProj'
-        im_proj = np.median(im_vol, axis=0)
+    if zprj in _STREAMED_PROJECTIONS:
+        ufunc, _reader = _STREAMED_PROJECTIONS[zprj]
+        im_proj = _reduce_planes(img_file, frame, channel, ufunc, z_subset=z_subset, as_8bit=as_8bit)
     else:
-        im_proj = np.zeros_like(im_vol[0])
+        im_vol = z_volume(img_file, frame, channel, z_subset=z_subset, as_8bit=as_8bit)
+        if zprj == ZProjection.SUM:
+            _reader = 'SumProj'
+            im_proj = np.sum(im_vol, axis=0)
+        elif zprj == ZProjection.STD:
+            _reader = 'StdDevProj'
+            im_proj = np.std(im_vol, axis=0)
+        elif zprj == ZProjection.MEAN:
+            _reader = 'AvgProj'
+            im_proj = np.mean(im_vol, axis=0)
+        elif zprj == ZProjection.MEDIAN:
+            _reader = 'MedianProj'
+            im_proj = np.median(im_vol, axis=0)
+        else:
+            im_proj = np.zeros_like(im_vol[0])
 
     try:
         immin, immax = np.min(im_proj), np.max(im_proj)

@@ -261,6 +261,13 @@
          semaphore, so a worker killed while holding either of them poisoned every later movie of a
          folder batch; both are now replaced between renders. Test added. (Resolved 2026-10-15.)
 
+  fileops/image/ops/_z_projection.py (memory of the projections)
+    75.  z_projection() read every z-plane into a list and copied that into a volume before reducing it:
+         1.4 GB per projection for 83 planes of 2048x2048 uint16 (SoRa .nd2), in each of the 12 render
+         workers at once, on an 18 GB machine; the swap filled up and the projections stayed 'calculating'
+         past the 120 s that the consumers wait. max and min are now a running reduction (26 MB, same
+         result); mean, std, median and sum still need the volume. Tests added. (Resolved 2026-10-15.)
+
   fileops/image (metadata & pixel-size calibration)
     15.  _load_metadata() never set _md_frames/_md_timestamps when the metadata
          file was missing, crashing save_metadata_to_disk(); now set in the error branch.
@@ -353,12 +360,12 @@
 ========================================================================
   SUMMARY
 ================================================================================
-  Bugs:          15  (#12, #27, #41, #44, #58, #59, #63, #64, #65, #66, #69, #70, #72, #73, #74)
+  Bugs:          16  (#12, #27, #41, #44, #58, #59, #63, #64, #65, #66, #69, #70, #72, #73, #74, #75)
   Optimizations: 8  (#11, #14, #25, #26, #33, #56, #57, #62)
   UX:            6  (#29, #42, #43, #50, #55, #71)
   Security:      0
   Maintenance:   1  (#16)
 
   Open items:    9  (#14, #16, #25, #26, #27, #29, #33, #50, #55)
-  Resolved:      63  (archive above)
-  Last point:    74
+  Resolved:      64  (archive above)
+  Last point:    75
