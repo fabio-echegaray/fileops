@@ -1,6 +1,6 @@
 ================================================================================
   FileOps (imgfileops) — Bugs & Optimizations
-  Last updated: 2026-10-15
+  Last updated: 2026-10-28
   Status labels: [BUG] confirmed bug
                  [OPT] optimization / code quality
                  [UX]  usability / user-facing improvement
@@ -147,6 +147,23 @@
 
     Add a parameter to the ROI section to infer an ROI from the segmentation
     output instead of an explicit geometry.
+
+---
+
+--- FILE: fileops/image/ops/_image_rescale.py (rescale) ---
+
+76. [OPT] rescale() computes np.percentile on every call, even when not needed
+
+    In the `rescale = True` branch, `p_min, p_max = np.percentile(img, (1, 99))`
+    is evaluated eagerly, and only used as the fallback when rescale_min /
+    rescale_max are absent (and in a debug log line). With both limits given,
+    which is the normal case, this is a full-image sort per channel per frame
+    for nothing. Found while replicating rescale() in the MovieRenderGUI
+    compositor (src/gui/compositor.py), which had to avoid it to stay
+    interactive on large images.
+
+    Fix: compute the percentiles lazily, only for the missing limit(s), and
+    keep them out of the debug message.
 
 ---
 
@@ -361,11 +378,11 @@
   SUMMARY
 ================================================================================
   Bugs:          16  (#12, #27, #41, #44, #58, #59, #63, #64, #65, #66, #69, #70, #72, #73, #74, #75)
-  Optimizations: 8  (#11, #14, #25, #26, #33, #56, #57, #62)
+  Optimizations: 9  (#11, #14, #25, #26, #33, #56, #57, #62, #76)
   UX:            6  (#29, #42, #43, #50, #55, #71)
   Security:      0
   Maintenance:   1  (#16)
 
-  Open items:    9  (#14, #16, #25, #26, #27, #29, #33, #50, #55)
+  Open items:    10  (#14, #16, #25, #26, #27, #29, #33, #50, #55, #76)
   Resolved:      64  (archive above)
-  Last point:    75
+  Last point:    76
