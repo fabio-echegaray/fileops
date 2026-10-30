@@ -1,6 +1,6 @@
 ================================================================================
   FileOps (imgfileops) — Bugs & Optimizations
-  Last updated: 2026-10-28
+  Last updated: 2026-10-30
   Status labels: [BUG] confirmed bug
                  [OPT] optimization / code quality
                  [UX]  usability / user-facing improvement
@@ -147,6 +147,40 @@
 
     Add a parameter to the ROI section to infer an ROI from the segmentation
     output instead of an explicit geometry.
+
+---
+
+--- FILE: docs/main.md & fileops/export/_roi.py (ROI geometry docs) ---
+
+77. [UX] ROI docs do not say what X and Y mean in Rectangle(X,Y,W,H) / Square(X,Y,A)
+
+    Comment in docs/main.md ("ROI" section): "unclear what X and Y means".
+    parse_static_geometry() (_roi.py) builds the shape through rectangle_roi()
+    with center_is_middle=True, so (X, Y) is the *centre* of the shape, not the
+    top-left corner, but the documentation never says so.
+
+    Fix: document in docs/main.md that X, Y is the centre (in pixels, or with
+    a unit), W/H the full width/height and A the side length; add a one-line
+    example, and mention the origin/orientation of the image axes.
+
+---
+
+--- FILE: fileops/export/_roi.py & docs/main.md (ROI geometry parameters) ---
+
+78. [UX] `center_is_middle` cannot be set from the cfg, and its name is confusing
+
+    Comment in docs/main.md: "missing parameter center_is_middle. Also, if you
+    think about it, the parameter name makes no sense!". rectangle_roi()
+    (_roi.py:40) accepts center_is_middle=True, but parse_static_geometry()
+    never passes it, so a cfg cannot place a ROI by its top-left corner. The
+    name also reads as a question about the middle rather than saying how
+    (X, Y) is anchored.
+
+    Fix: expose an anchor option in the ROI section (e.g. `anchor = center |
+    top-left`, default center to keep current behaviour), thread it through
+    parse_static_geometry()/rectangle_roi_following(), rename the Python
+    argument accordingly (keeping center_is_middle as a deprecated alias), and
+    document it; add tests for both anchors.
 
 ---
 
@@ -379,10 +413,10 @@
 ================================================================================
   Bugs:          16  (#12, #27, #41, #44, #58, #59, #63, #64, #65, #66, #69, #70, #72, #73, #74, #75)
   Optimizations: 9  (#11, #14, #25, #26, #33, #56, #57, #62, #76)
-  UX:            6  (#29, #42, #43, #50, #55, #71)
+  UX:            8  (#29, #42, #43, #50, #55, #71, #77, #78)
   Security:      0
   Maintenance:   1  (#16)
 
-  Open items:    10  (#14, #16, #25, #26, #27, #29, #33, #50, #55, #76)
+  Open items:    12  (#14, #16, #25, #26, #27, #29, #33, #50, #55, #76, #77, #78)
   Resolved:      64  (archive above)
-  Last point:    76
+  Last point:    78
