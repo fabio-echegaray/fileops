@@ -413,6 +413,12 @@
          are exact; now exact too (`_roi_from_config_sections()`). Test updated.
          (Resolved 2026-10-30.)
 
+  fileops/image/ops/rescale_proc.py, histogram_match_proc.py, export/config_data_section.py (channels without settings)
+    80.  `KeyError: <channel>` when `[DATA] channel` selected channels without a
+         [CHANNEL-xx] section (rescale + histogram matching); such channels are
+         now skipped (one warning each; references only for channels with
+         settings). Tests added. (Resolved 2026-11-02.)
+
 ========================================================================
   SUMMARY
 ================================================================================
@@ -423,5 +429,5 @@
   Maintenance:   1  (#16)
 
   Open items:    12  (#14, #16, #25, #26, #27, #29, #33, #50, #55, #76, #77, #78)
-  Resolved:      65  (archive above)
-  Last point:   79
+  Resolved:      66  (archive above)
+  Last point:    80

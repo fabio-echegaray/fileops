@@ -13,13 +13,15 @@ if TYPE_CHECKING:
 class HistogramMatchProcessor(ImageProcessor):
     """ performs histogram matching correction of z-projected frames """
 
-    def __init__(self, reference_frame: int, *args, **kwargs):
+    def __init__(self, reference_frame: int, *args, channels=None, **kwargs):
         # super().__init__(*args, **kwargs)
         if type(reference_frame) is not int:
             raise ValueError
 
         self.reference_frame = reference_frame
         self.reference_img = {}
+        # channels to build a reference for (None: all the selected ones); the others are left as they are
+        self._channels = channels
 
     def on_added(self, imf: ImageFile):
         self.imf = imf
@@ -34,6 +36,8 @@ class HistogramMatchProcessor(ImageProcessor):
         self.reference_frame = frame
         channels = self.imf.channel_subset if self.imf.channel_subset is not None else self.imf.channels
         for ch in channels:
+            if self._channels is not None and ch not in self._channels:
+                continue
             mdi = self.imf.z_projection(self.reference_frame, ch, projection='max', skip_proc=False)
             if mdi is None:
                 raise FrameNotFoundError(

@@ -168,6 +168,12 @@ def read_data_section(cfg_path, with_root_path: Path | None = None,
     elif np.any(["rescale_min" in cfg[s] or "rescale_max" in cfg[s] for s in cfg.sections()]):
         rescale_op = True
 
+    if rescale_op and len(param_override.channel_info) > 0:
+        no_settings = [ch for ch in param_override.channels if ch not in param_override.channel_info]
+        if len(no_settings) > 0:
+            log.warning(f"Channels {no_settings} have no [CHANNEL-xx] section; they are skipped by the intensity "
+                        f"rescaling and the histogram matching.")
+
     # order in which processors are added is the order in which the image is processed
     if photobl_corr:
         print("Adding photobleach correction.")
@@ -180,7 +186,11 @@ def read_data_section(cfg_path, with_root_path: Path | None = None,
     if add_hist_match:
         print("Adding histogram matching.")
         ref_fr = param_override.reference_frame if param_override.reference_frame is not None else 0
-        hmp = HistogramMatchProcessor(ref_fr)
+        # channels without settings are not rescaled, so they get no reference either
+        hm_channels = None
+        if rescale_op and len(param_override.channel_info) > 0:
+            hm_channels = [ch for ch in param_override.channels if ch in param_override.channel_info]
+        hmp = HistogramMatchProcessor(ref_fr, channels=hm_channels)
         img_file.add_processor(hmp)
 
     # process ROI path. If ROI is defined in DATA section, or in the parameter 'roi' it is used to crop data.

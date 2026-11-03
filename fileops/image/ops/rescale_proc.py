@@ -18,6 +18,7 @@ class RescaleProcessor(ImageProcessor):
 
         self._ch_par = settings
         self._ch_cfg = channel_configuration(settings)
+        self._warned_channels = set()
 
     def update_settings(self, settings) -> None:
         """Re-derive the per-channel configuration from *settings*.
@@ -36,6 +37,13 @@ class RescaleProcessor(ImageProcessor):
         self.log.info(f"Adding intensity rescaling to {self.imf.image_path}.")
 
     def process(self, mdi: MetadataImage, *args, **kwargs) -> 'MetadataImage':
+        if mdi.channel not in self._ch_par:
+            # a selected channel without a [CHANNEL-xx] section has no settings to rescale with: skip it
+            if mdi.channel not in self._warned_channels:
+                self._warned_channels.add(mdi.channel)
+                self.log.warning(f"No settings for channel {mdi.channel}; it is not rescaled "
+                                 f"(add a [CHANNEL-xx] section for it).")
+            return mdi
         settings = self._ch_cfg[self._ch_par[mdi.channel]["name"]]
         resc_img = rescale(mdi.image, settings, as_original_dtype=True)
         mdi_corrected = metadataimage_like(mdi, resc_img)
