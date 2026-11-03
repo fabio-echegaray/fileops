@@ -207,15 +207,14 @@ def _roi_from_config_sections(cfg, roi_ref, pix_per_um: float | None = None) -> 
     """Resolve a ``[DATA] roi = <ref>`` value against the config's ROI sections.
 
     The reference matches either a ROI section *header* (e.g. ``[roi_001]``)
-    or its ``id`` key (e.g. ``[ROI-01]`` with ``id = roi_001``), case-
-    insensitively. The matched section's ``geometry`` is parsed into an
+    or its ``id`` key (e.g. ``[ROI-01]`` with ``id = roi_001``), exactly
+    (ids are case-sensitive). The matched section's ``geometry`` is parsed into an
     ImagejRoi; ``pix_per_um`` enables metric-unit geometries. Returns None
     when no section matches."""
-    roi_ref = roi_ref.lower()
     for sec in cfg.sections():
         if not sec.upper().startswith("ROI"):
             continue
-        if cfg[sec].get("id", sec).lower() != roi_ref and sec.lower() != roi_ref:
+        if cfg[sec].get("id", sec) != roi_ref and sec != roi_ref:
             continue
         if "geometry" not in cfg[sec]:
             raise ValueError(f"ROI section {sec} matching {roi_ref!r} has no 'geometry'.")
