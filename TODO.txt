@@ -1,6 +1,6 @@
 ================================================================================
   FileOps (imgfileops) — Bugs & Optimizations
-  Last updated: 2026-10-30
+  Last updated: 2026-11-02
   Status labels: [BUG] confirmed bug
                  [OPT] optimization / code quality
                  [UX]  usability / user-facing improvement
@@ -198,6 +198,46 @@
 
     Fix: compute the percentiles lazily, only for the missing limit(s), and
     keep them out of the debug message.
+
+---
+
+--- FILE: fileops/image & movierender (reading image data in parallel renders) ---
+
+81. [OPT] Every render worker carries an ImageFile and all of them read the file at once
+
+    Parallel render of a 756 GB SoRa .nd2 (T=181, P=3, Z=83, C=2, 2048x2048 uint16, on
+    a 16 TB USB drive) shows three costs:
+      - every frame job unpickles its own ImageFile: ~350 MB and 6 s (the OME Plane
+        objects and the BioImage reader; the pickle is 0.8 MB without them), in each of
+        the 12 workers;
+      - the workers read the same file at the same time: ~40-80 MB/s in total with 1, 2
+        or 4 workers, against ~160 MB/s for one stream on a 4 GB OME-TIFF of the same
+        drive (another file, so only a hint). One movie is ~250 GB (181 frames x 2
+        channels x 83 planes): 53-105 min of reading, and more readers only add seeks
+        and memory;
+      - the z-projection state that the workers share through a Manager (dict, list,
+        lock, semaphore, a producer thread per worker, polling, 120 s waits) is what
+        produced #12, #70 and #72-#75.
+    What a worker needs from the file is little: light metadata (frames, channels,
+    zstacks, size, calibration, timestamps) and four reads (z_projection, image(ix),
+    z_volume for depth coding, the processors list).
+
+    Fix (a trial: keep it only if it wins when measured):
+      0. Slim __getstate__ of the Bioio/OME image files: drop the reader and the OME
+         objects, reopen them lazily.
+      1. One reader in the parent produces the raw projections of all the channels of a
+         frame in file order, with read-ahead and a bounded window of frames in flight,
+         and hands them over with the job. Workers get a light frame view with the same
+         read API (z_projection, image, metadata) instead of the ImageFile, so the
+         pipelines do not change. Push, not pull: workers calling a sequential reader
+         would wait ~12 x 17 s. Processors (rescale, photobleach, histogram matching)
+         run in the workers on the raw projections with state computed beforehand; depth
+         coding streams max + argmax.
+      2. Only if 1 wins: cache the raw projections on a local disk (~3 GB per movie)
+         and/or move the reader to its own process.
+    Decision gate: one sequential reader on the same nd2 has to beat 40-80 MB/s;
+    otherwise stop after 0 and close the point with the measurements. The MovieRender
+    side (_render_parallel, run_job) gets its own point there, referring to this one.
 
 ---
 
@@ -423,11 +463,11 @@
   SUMMARY
 ================================================================================
   Bugs:          16  (#12, #27, #41, #44, #58, #59, #63, #64, #65, #66, #69, #70, #72, #73, #74, #75)
-  Optimizations: 9  (#11, #14, #25, #26, #33, #56, #57, #62, #76)
+  Optimizations: 10  (#11, #14, #25, #26, #33, #56, #57, #62, #76, #81)
   UX:            8  (#29, #42, #43, #50, #55, #71, #77, #78)
   Security:      0
   Maintenance:   1  (#16)
 
-  Open items:    12  (#14, #16, #25, #26, #27, #29, #33, #50, #55, #76, #77, #78)
+  Open items:    13  (#14, #16, #25, #26, #27, #29, #33, #50, #55, #76, #77, #78, #81)
   Resolved:      66  (archive above)
-  Last point:    80
+  Last point:    81
