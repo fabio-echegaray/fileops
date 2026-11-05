@@ -205,39 +205,37 @@
 
 81. [OPT] Every render worker carries an ImageFile and all of them read the file at once
 
-    Parallel render of a 756 GB SoRa .nd2 (T=181, P=3, Z=83, C=2, 2048x2048 uint16, on
-    a 16 TB USB drive) shows three costs:
-      - every frame job unpickles its own ImageFile: ~350 MB and 6 s (the OME Plane
-        objects and the BioImage reader; the pickle is 0.8 MB without them), in each of
-        the 12 workers;
-      - the workers read the same file at the same time: ~40-80 MB/s in total with 1, 2
-        or 4 workers, against ~160 MB/s for one stream on a 4 GB OME-TIFF of the same
-        drive (another file, so only a hint). One movie is ~250 GB (181 frames x 2
-        channels x 83 planes): 53-105 min of reading, and more readers only add seeks
-        and memory;
-      - the z-projection state that the workers share through a Manager (dict, list,
-        lock, semaphore, a producer thread per worker, polling, 120 s waits) is what
-        produced #12, #70 and #72-#75.
-    What a worker needs from the file is little: light metadata (frames, channels,
-    zstacks, size, calibration, timestamps) and four reads (z_projection, image(ix),
-    z_volume for depth coding, the processors list).
+    Seen: `movierender folder` over `Nikon SoRa (CPF)` logs many "z-projection of frame 66 channel 0
+    is not available (state calculating: not ready after 120 s)".
+    Measured on 2026-11-02 on one 756 GB SoRa .nd2 (T=181, P=3, Z=83, C=2, 2048x2048 uint16, on a
+    16 TB USB drive):
+      - every frame job unpickles its own ImageFile: a 48 MB pickle (the BioImage reader 25 MB, the
+        OME objects 20 MB) that costs ~5 s and ~350 MB in the worker;
+      - the workers read the same file at once: 40-80 MB/s in total with 1, 2 or 4 workers (~160 MB/s
+        for one stream on a 4 GB OME-TIFF of the same drive: another file, so only a hint). A
+        z-projection is 700 MB per channel, so with 12 workers each of them gets one every 105-210 s,
+        around the 120 s that z_projection() waits (extrapolated from 1-4 workers, not run with 12).
+    Related: #12, #70 and #72-#75, the shared z-projection state of the workers.
 
-    Fix (a trial: keep it only if it wins when measured):
-      0. Slim __getstate__ of the Bioio/OME image files: drop the reader and the OME
-         objects, reopen them lazily.
-      1. One reader in the parent produces the raw projections of all the channels of a
-         frame in file order, with read-ahead and a bounded window of frames in flight,
-         and hands them over with the job. Workers get a light frame view with the same
-         read API (z_projection, image, metadata) instead of the ImageFile, so the
-         pipelines do not change. Push, not pull: workers calling a sequential reader
-         would wait ~12 x 17 s. Processors (rescale, photobleach, histogram matching)
-         run in the workers on the raw projections with state computed beforehand; depth
-         coding streams max + argmax.
-      2. Only if 1 wins: cache the raw projections on a local disk (~3 GB per movie)
-         and/or move the reader to its own process.
-    Decision gate: one sequential reader on the same nd2 has to beat 40-80 MB/s;
-    otherwise stop after 0 and close the point with the measurements. The MovieRender
-    side (_render_parallel, run_job) gets its own point there, referring to this one.
+    Fix (a trial; keep it only if it wins when measured): a monolith retriever.
+      1. One reader in the parent reads every stored frame once, in file order (a stored frame holds
+         both channels) and sends the raw projections of all the channels to the worker with the job,
+         with a bounded window of frames in flight: ~17 MB per frame here, where the ImageFile that
+         stays in the parent was 48 MB. The processors (rescale, photobleach, histogram matching) stay in
+         the workers, with their state. MovieRender #105 is this half.
+      2. The worker gets a facade of the ImageFile (#83) instead of the ImageFile: its metadata, its
+         processors and the images that the reader sent, and no way to open the file.
+      3. Only if 1 and 2 win: cache the raw projections on a local disk (~3 GB per movie).
+    Gate: a whole movie, on a machine with nothing else running, takes less time than today.
+    Tried so far (a first trial in which the nd2 ImageFile pickled slim, where step 2 puts the facade):
+    a byte-identical movie for 3 frames; one reader with preadv read 229 MB/s on an idle drive (6.1 s per
+    movie frame; memory maps gave 28-187 MB/s). Not timed: a whole movie, nor its memory.
+    With the facade (#83), on RpLP2.nd2 (224 GB, 38 frames x 31 planes, 2298x2300, histogram matching on): the
+    ImageFile pickles to 32.3 MB (0.8 s and 84 MB to open) and the facade to 21.2 MB, almost all of it the
+    reference images of the histogram matching, which go with every job either way. A job with the facade and
+    the projections of a frame is 42 MB, against 32 MB today: what the reader in the parent saves is the
+    opening of the ImageFile and the reading in every worker, not the bytes sent. Sending the facade once per
+    worker (the initializer of the pool) would leave the projections as the whole job.
 
 ---
 
