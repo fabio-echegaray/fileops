@@ -346,6 +346,12 @@
          the state, holding the lock), leaving its key 'calculating' (the consumer waited 120 s) and its
          semaphore permit lost for the rest of the batch; the key is now marked 'fail' with the reason,
          which the consumer reports, and the permit is always returned. Tests added. (Resolved 2026-10-15.)
+    82.  z_projection() ignored `projection` when the shared cache was on (always max) and `z_subset`
+         always: in a MOVIE `zstack_fn = all-min` came out as max and a `zstack` subset projected the planes
+         of ImageFile.z_subset instead (seen with CompositeRGBImage on a fake stack). The shared state is now
+         computed for the first request, and a request that differs from it (as_8bit too) is computed by whoever
+         asks and leaves the state alone; a request without a projection still asks for max, one without a list
+         of planes for the planes of the file. Tests added. (Resolved 2026-11-05.)
 
   fileops/__init__.py (shared state of the render processes)
     74.  reset_shared_state() cleared the dict and the list without the lock and kept the lock and the
@@ -462,7 +468,7 @@
 ========================================================================
   SUMMARY
 ================================================================================
-  Bugs:          16  (#12, #27, #41, #44, #58, #59, #63, #64, #65, #66, #69, #70, #72, #73, #74, #75)
+  Bugs:          17  (#12, #27, #41, #44, #58, #59, #63, #64, #65, #66, #69, #70, #72, #73, #74, #75, #82)
   Optimizations: 10  (#11, #14, #25, #26, #33, #56, #57, #62, #76, #81)
   UX:            8  (#29, #42, #43, #50, #55, #71, #77, #78)
   Security:      0
@@ -470,4 +476,4 @@
 
   Open items:    13  (#14, #16, #25, #26, #27, #29, #33, #50, #55, #76, #77, #78, #81)
   Resolved:      66  (archive above)
-  Last point:    81
+  Last point:    82
