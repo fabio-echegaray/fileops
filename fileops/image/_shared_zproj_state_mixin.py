@@ -10,7 +10,7 @@ import numpy as np
 
 import fileops
 from fileops.image.exceptions import FrameNotFoundError, SharedStateTimeoutError
-from fileops.image.ops import z_projection
+from fileops.image.ops import ZProjection, z_projection, zprojection_from_str
 
 if TYPE_CHECKING:
     from fileops.image import ImageFile
@@ -43,6 +43,12 @@ def exit_signal_handler(signum, frame):
     if hasattr(fileops, "__THREAD_STOP_REQUESTED"):
         is_exiting = getattr(fileops, "__THREAD_STOP_REQUESTED")
         is_exiting.set()
+
+
+def _projection_of(projection) -> ZProjection:
+    """The projection that a request stands for: a name or a member of ZProjection, and max when it is none."""
+    zprj = zprojection_from_str(projection) if isinstance(projection, str) else projection
+    return zprj if isinstance(zprj, ZProjection) and zprj != ZProjection.UNSPECIFIED else ZProjection.MAX
 
 
 class SharedStateZProjectionMixin:
@@ -116,7 +122,23 @@ class SharedStateZProjectionMixin:
                                      f"selected when the state was populated, or the state was reset meanwhile.")
         return ckeyelem
 
+    def _zprj_planes(self, z_subset):
+        """The z indices of a z_subset, in order; the whole stack when there is none."""
+        return tuple(range(self.n_zstacks)) if z_subset is None else tuple(sorted(z_subset))
+
+    def _zprj_holds(self, ckeyelem, projection, z_subset, as_8bit) -> bool:
+        """Whether an entry of the shared state is (or will be) the projection that was asked for."""
+        return (_projection_of(ckeyelem['projection']) == projection
+                and self._zprj_planes(ckeyelem['z_subset']) == self._zprj_planes(z_subset)
+                and bool(ckeyelem['8bit']) == bool(as_8bit))
+
     def z_projection(self, frame: int, channel: int, *args, projection='max', z_subset=None, as_8bit=False, **kwargs):
+        """z-projection of one frame and channel.
+
+        With the shared state, the projections of all the frames and channels are computed ahead for the arguments of
+        the first request. A request for something else is computed here, and the state keeps its images for the
+        requests that ask for what it holds.
+        """
         self: ImageFile
 
         try:
@@ -132,21 +154,33 @@ class SharedStateZProjectionMixin:
             # no cache system is currently in place
             self.log.debug(f"no cache system is currently in place for doing z-projections "
                            f"when invoked for frame:{frame} channel:{channel}")
-            mdiz = z_projection(self, frame, channel, projection=projection, as_8bit=as_8bit)
+            mdiz = z_projection(self, frame, channel, projection=projection, z_subset=z_subset, as_8bit=as_8bit)
             return mdiz
+
+        # a request that gives no projection asks for max, and one that gives no list of planes (a projection name is
+        # not one: z_volume would iterate its characters) for the planes of the file
+        projection = _projection_of(projection)
+        if z_subset is None or isinstance(z_subset, str):
+            z_subset = self.z_subset
 
         self.log.debug(f"z_projection frame:{frame} channel:{channel} "
                        f"deque_len:{len(self._zcache_priority)} "
                        f"state_len:{len(self._zcache_state)}")
         if len(self._zcache_state) == 0:
             self.log.debug("populating z-projection state structure for the first time.")
-            self._zprj_populate_state()
+            self._zprj_populate_state(projection=projection, z_subset=z_subset, as_8bit=as_8bit)
 
         self._zprj_thread()
 
         key = f"f{frame:05d}_c{channel:02d}"
         with _locked(self._zcache_lock):
             ckeyelem = self._zprj_element(key)
+
+        if not self._zprj_holds(ckeyelem, projection, z_subset, as_8bit):
+            self.log.debug(f"z-projection of frame:{frame} channel:{channel} is not the one that the shared state "
+                           f"computes ({ckeyelem['projection']}, z_subset {ckeyelem['z_subset']}, "
+                           f"8bit {ckeyelem['8bit']}); computing it here.")
+            return z_projection(self, frame, channel, projection=projection, z_subset=z_subset, as_8bit=as_8bit)
 
         if ckeyelem['state'] == 'done':
             self.log.debug(f"retrieving z-projection that was already done for frame:{frame} channel:{channel}.")
