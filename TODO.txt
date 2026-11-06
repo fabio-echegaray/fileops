@@ -1,6 +1,6 @@
 ================================================================================
   FileOps (imgfileops) — Bugs & Optimizations
-  Last updated: 2026-11-02
+  Last updated: 2026-11-06
   Status labels: [BUG] confirmed bug
                  [OPT] optimization / code quality
                  [UX]  usability / user-facing improvement
@@ -236,6 +236,81 @@
     the projections of a frame is 42 MB, against 32 MB today: what the reader in the parent saves is the
     opening of the ImageFile and the reading in every worker, not the bytes sent. Sending the facade once per
     worker (the initializer of the pool) would leave the projections as the whole job.
+
+---
+
+--- FILE: fileops/image/ops/photobleach_proc.py (photobleach correction) ---
+
+84. [BUG] The image files of one folder share their photobleach statistics
+
+    `PhotoBleachProcessor` keeps the mean intensity of every frame and channel in
+    `photobleach_s<series>ch<channel>.safe_to_delete.xlsx` and `photobleach_s<series>.safe_to_delete.temp`,
+    in the folder of the image file (`construct_data()`, `calc_stats_of_timepoint()`). The name has the
+    series and the channel but not the image file, so two files of a folder with the same series read and
+    write the same files.
+    Replicate (`test/test_photobleach_shared_folder.py`: a stand-in for the image file, 3 tests marked xfail
+    until this is fixed and 3 controls that pass): once a first file has its model, a second file of the
+    folder
+      - is "ready" at its first load, with the curve of the first one (a stack that hardly bleaches gets
+        +43% at frame 3 and +65% at frame 7; synthetic);
+      - if it has more frames, removes the `.xlsx` of the first one (`construct_data()` drops a file that
+        has fewer frames than the image asks for);
+      - never records statistics of its own.
+    Seen in the cfg tree: `Nikon SoRa (CPF)/20250508/dish-1` (`... JupmCh.nd2` and `... JupmCh001.nd2`, 6
+    frames each, both with a series 0) and `20260211 - eGFP-Cid, His2AV-RFP -- +/dish-1` (16 and 31 frames).
+    Neither folder has statistics files now, so the damage of past renders cannot be seen.
+
+    Fix: put the file name in the names (`photobleach_<file stem>_s0ch00....`); files with the old names are
+    ignored (they are `safe_to_delete`: the next render records them again); take the xfail marker off the
+    3 tests.
+
+---
+
+--- FILE: fileops/logger.py, fileops/__init__.py (logging when the package is imported) ---
+
+85. [BUG] Importing fileops prints DEBUG lines, in every process that imports it
+
+    `python -c "import fileops"` prints five `DEBUG:fileops-plugin-engine:...` lines (the plugins
+    found). Every render worker of MovieRender prints them too, whatever level its command line chose,
+    and MovieRender's `test_worker_logging.py::test_importing_the_package_logs_no_debug` fails.
+    Where: the plugin discovery at the end of `fileops/__init__.py` logs at DEBUG (INFO until 9bd864d,
+    2026-11-02), and `get_logger()` (`fileops/logger.py:70`) runs `logging.basicConfig(level=DEBUG,
+    stream=sys.stdout)` by default (`debug=True`), so importing the package sets the root logger to DEBUG.
+    Replicate: `test/test_import_logging.py` (xfail until this is fixed).
+    Fix: `get_logger()` does not configure the root logger; the command-line tools set the level
+    (`set_log_level()`); take the xfail marker off.
+
+---
+
+--- FILE: test/test_config_cli.py, test/test_summary_cli.py (command-line tests) ---
+
+86. [OPT] Seven command-line tests never run: their arguments are paths of the lab machine
+
+    `test_config_cli.py` (4) and `test_summary_cli.py` (3) are marked `unittest.skip`: their arguments
+    are `/media/lab/Data/...` and `/media/lab/cache/export/...`, so the `config` and `summary` commands
+    they call (generate, update, edit, make, markdown, ...) have no test that runs.
+    Replicate: `pytest -rs test/test_config_cli.py test/test_summary_cli.py`: 7 skipped, reason "FileOps #86".
+    Fix: build their input (a few cfg files, a small summary) in a temporary folder, as the other tests
+    do, and drop the skip markers.
+
+---
+
+--- FILE: fileops/export/config_data_section.py (image processors of a [DATA] section) ---
+
+87. [UX] Nothing says that histogram matching or an automatic rescale undoes the photobleach correction
+
+    The processors run photobleach -> rescale -> histogram matching. The correction adds a constant to
+    each frame; histogram matching maps each frame onto the distribution of the reference frame by the
+    order of its pixel values, which a constant does not change; the automatic rescale (the 1-99%
+    percentiles of each frame, for a channel without `rescale_min`/`rescale_max`) moves with the constant
+    too. All 5 defaults.cfg of the user's tree turn on all three.
+    Measured (2026-11-06, `20250508 - SqhGFP-JupmCh.nd2`, all 6 frames, 2 channels): with histogram
+    matching the corrected render (+3 to +21 counts) draws pixel-identical frames to the uncorrected one;
+    with the automatic rescale alone 8 of the 12 images are identical and the other 4 differ by 1 grey
+    level of 65535 in 0.02-0.8% of their pixels. A fixed rescale range keeps the correction.
+    Replicate: `test/test_photobleach_with_histogram_matching.py` (two tests xfail until this is done).
+    Fix: `config_data_section.py` logs a warning when photobleach is on with histogram matching, or with
+    the automatic rescale of a channel (naming the channels); take the xfail markers off.
 
 ---
 
@@ -475,12 +550,12 @@
 ========================================================================
   SUMMARY
 ================================================================================
-  Bugs:          17  (#12, #27, #41, #44, #58, #59, #63, #64, #65, #66, #69, #70, #72, #73, #74, #75, #82)
-  Optimizations: 11  (#11, #14, #25, #26, #33, #56, #57, #62, #76, #81, #83)
-  UX:            8  (#29, #42, #43, #50, #55, #71, #77, #78)
+  Bugs:          19  (#12, #27, #41, #44, #58, #59, #63, #64, #65, #66, #69, #70, #72, #73, #74, #75, #82, #84, #85)
+  Optimizations: 12  (#11, #14, #25, #26, #33, #56, #57, #62, #76, #81, #83, #86)
+  UX:            9  (#29, #42, #43, #50, #55, #71, #77, #78, #87)
   Security:      0
   Maintenance:   1  (#16)
 
-  Open items:    13  (#14, #16, #25, #26, #27, #29, #33, #50, #55, #76, #77, #78, #81)
+  Open items:    17  (#14, #16, #25, #26, #27, #29, #33, #50, #55, #76, #77, #78, #81, #84, #85, #86, #87)
   Resolved:      66  (archive above)
-  Last point:    83
+  Last point:    87

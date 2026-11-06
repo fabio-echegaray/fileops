@@ -3,7 +3,7 @@ import unittest
 
 class TestConfigGenerate(unittest.TestCase):
 
-    @unittest.skip("Requires hardcoded lab paths")
+    @unittest.skip("FileOps #86: requires hardcoded lab paths")
     def test_generate(self):
         from typer.testing import CliRunner
         from fileops.scripts.config import app
@@ -16,7 +16,7 @@ class TestConfigGenerate(unittest.TestCase):
 
 class TestConfigUpdate(unittest.TestCase):
 
-    @unittest.skip("Requires hardcoded lab paths")
+    @unittest.skip("FileOps #86: requires hardcoded lab paths")
     def test_update(self):
         from typer.testing import CliRunner
         from fileops.scripts.config import app
@@ -30,7 +30,7 @@ class TestConfigUpdate(unittest.TestCase):
 
 class TestConfigGenerateContent(unittest.TestCase):
 
-    @unittest.skip("Requires hardcoded lab paths")
+    @unittest.skip("FileOps #86: requires hardcoded lab paths")
     def test_generate_cfg_content(self):
         from typer.testing import CliRunner
         from fileops.scripts.config import app
@@ -42,7 +42,7 @@ class TestConfigGenerateContent(unittest.TestCase):
 
 class TestConfigEdit(unittest.TestCase):
 
-    @unittest.skip("Requires hardcoded lab paths")
+    @unittest.skip("FileOps #86: requires hardcoded lab paths")
     def test_edit_cfg_content(self):
         from typer.testing import CliRunner
         from fileops.scripts.config import app
