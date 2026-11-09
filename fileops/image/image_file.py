@@ -75,6 +75,24 @@ class ImageFile(SharedStateZProjectionMixin, ImageFileBase):
         processor.on_added(self)
         self.processing_deque.append(processor)
 
+    def needs_prepass(self) -> bool:
+        """Whether a processor needs every frame of the movie before it processes the first one (FileOps #88)."""
+        return any(processor.needs_prepass() for processor in self.processing_deque)
+
+    def prepass(self, mdi: MetadataImage):
+        """Hands a frame of the pre-pass, read without processing (``skip_proc``), to the first processor that needs
+        the pre-pass, as that processor would get it: through the processors before it."""
+        for processor in self.processing_deque:
+            if processor.needs_prepass():
+                processor.prepass(mdi)
+                return
+            mdi = processor.process(mdi)
+
+    def prepass_done(self):
+        """Tells the processors, in order, that the pre-pass handed every frame that it could read."""
+        for processor in self.processing_deque:
+            processor.prepass_done()
+
     @property
     def series_id(self) -> int:
         return self._series

@@ -49,6 +49,12 @@ class HistogramMatchProcessor(ImageProcessor):
             mdi_corrected = metadataimage_like(mdi, resc_img)
             self.reference_img[ch] = mdi_corrected
 
+    def prepass_done(self):
+        # the reference went through the processors before this one, which the pre-pass may have changed; without a
+        # reference this processor lets the images through, so the new one is built as on_added() built the first
+        self.reference_img = {}
+        self.set_reference_frame(self.reference_frame)
+
     def process(self, mdi: MetadataImage, *args, **kwargs) -> 'MetadataImage':
         if mdi.channel in self.reference_img:
             matched_img = image_match_histograms(mdi.image, self.reference_img[mdi.channel].image,

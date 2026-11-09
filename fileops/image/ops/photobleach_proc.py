@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import itertools
 import os
 from typing import TYPE_CHECKING
 
@@ -9,7 +8,7 @@ import pandas as pd
 from matplotlib import pyplot as plt
 
 from fileops.image.imagemeta import metadataimage_like
-from fileops.image.ops import bleach_func, photobleach_fit, ImageProcessor, z_projection
+from fileops.image.ops import bleach_func, photobleach_fit, ImageProcessor
 
 if TYPE_CHECKING:
     from fileops.image import ImageFile, MetadataImage
@@ -34,13 +33,21 @@ class PhotoBleachProcessor(ImageProcessor):
         self._pb_frames_left = None
         self._pb_channels_left = None
         self._pb_df = None
+        self._prepass_stats = []
 
-    def precalc(self):
-        if self.photobleach_dict["model"]["status"] == "ready":
+    def needs_prepass(self) -> bool:
+        return self.photobleach_dict["model"]["status"] != "ready"
+
+    def prepass(self, mdi: MetadataImage):
+        self._prepass_stats.append(stats_of_timepoint(mdi))
+
+    def prepass_done(self):
+        """Fits the curve on the statistics of the frames of the pre-pass, which replace what was loaded."""
+        if not self._prepass_stats:
             return
-        for f, c in itertools.product(self.imf.frames, self.imf.channels):
-            mdiz = z_projection(self.imf, f, c)
-            self.calc_stats_of_timepoint(mdiz)
+        self.photobleach_dict["data"], self._prepass_stats = self._prepass_stats, []
+        self._pb_df = None
+        self.photobleach_correct()
 
     def on_added(self, imf: ImageFile):
         self.imf = imf
@@ -54,13 +61,7 @@ class PhotoBleachProcessor(ImageProcessor):
 
     def calc_stats_of_timepoint(self, mdi: MetadataImage):
         with open(self.imf.base_path / f"photobleach_s{self.imf.series_id}.safe_to_delete.temp", "at") as f:
-            f.write(",".join([str(mdi.channel),
-                              str(mdi.frame),
-                              str(np.min(mdi.image)),
-                              str(np.max(mdi.image)),
-                              str(np.std(mdi.image)),
-                              str(np.mean(mdi.image)),
-                              str(np.mean(mdi.image))]))
+            f.write(",".join([str(value) for value in stats_of_timepoint(mdi).values()]))
             f.write("\n")
 
     def process(self, mdi: MetadataImage, *args, **kwargs) -> 'MetadataImage':
@@ -141,6 +142,17 @@ class PhotoBleachProcessor(ImageProcessor):
                 plot_photobleach_curve(dfc, pbparms, save_path=plot_path)
 
         self.photobleach_dict["model"]["status"] = "ready"
+
+
+def stats_of_timepoint(mdi: MetadataImage) -> dict:
+    """The statistics of a frame and channel that the curve is fit on, in the columns of the .temp file."""
+    return {"channel": mdi.channel,
+            "frame":   mdi.frame,
+            "min":     np.min(mdi.image),
+            "max":     np.max(mdi.image),
+            "std":     np.std(mdi.image),
+            "mean":    np.mean(mdi.image),
+            "sum":     np.mean(mdi.image)}
 
 
 # --------------------------------------------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 ================================================================================
   FileOps (imgfileops) — Bugs & Optimizations
-  Last updated: 2026-11-06
+  Last updated: 2026-11-09
   Status labels: [BUG] confirmed bug
                  [OPT] optimization / code quality
                  [UX]  usability / user-facing improvement
@@ -489,6 +489,14 @@
          reported n_frames == 0 (empty data list -> column-less DataFrame); it now
          falls back to "not enough data". (Resolved 2026-10-14.)
 
+  fileops/image/ops & image_file.py (processors that need the whole movie)
+    88.  Photobleach only recorded its statistics in a first render and corrected the second: a processor
+         that needs every frame before its first one had no way to get them. ImageProcessor has hooks for a
+         pre-pass (needs_prepass(), prepass(mdi), prepass_done()), reached through ImageFile (a frame goes to
+         the first processor that needs it, through the ones before it); photobleach fits on the frames handed
+         over, histogram matching builds its reference again, and the unused precalc() is removed. Used by
+         MovieRender #105 (f). Tests added. (Resolved 2026-11-06.)
+
   fileops/image/ops/_image_rescale.py & fileops/export/config_channel_section.py
     43.  Gamma and rescale were mutually exclusive; they now coexist as
          img -> rescale -> gamma. (Resolved 2026-09-24.)
@@ -551,11 +559,11 @@
   SUMMARY
 ================================================================================
   Bugs:          19  (#12, #27, #41, #44, #58, #59, #63, #64, #65, #66, #69, #70, #72, #73, #74, #75, #82, #84, #85)
-  Optimizations: 12  (#11, #14, #25, #26, #33, #56, #57, #62, #76, #81, #83, #86)
+  Optimizations: 13  (#11, #14, #25, #26, #33, #56, #57, #62, #76, #81, #83, #86, #88)
   UX:            9  (#29, #42, #43, #50, #55, #71, #77, #78, #87)
   Security:      0
   Maintenance:   1  (#16)
 
   Open items:    17  (#14, #16, #25, #26, #27, #29, #33, #50, #55, #76, #77, #78, #81, #84, #85, #86, #87)
-  Resolved:      66  (archive above)
-  Last point:    87
+  Resolved:      67  (archive above)
+  Last point:    88
