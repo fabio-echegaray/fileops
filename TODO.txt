@@ -201,44 +201,6 @@
 
 ---
 
---- FILE: fileops/image & movierender (reading image data in parallel renders) ---
-
-81. [OPT] Every render worker carries an ImageFile and all of them read the file at once
-
-    Seen: `movierender folder` over `Nikon SoRa (CPF)` logs many "z-projection of frame 66 channel 0
-    is not available (state calculating: not ready after 120 s)".
-    Measured on 2026-11-02 on one 756 GB SoRa .nd2 (T=181, P=3, Z=83, C=2, 2048x2048 uint16, on a
-    16 TB USB drive):
-      - every frame job unpickles its own ImageFile: a 48 MB pickle (the BioImage reader 25 MB, the
-        OME objects 20 MB) that costs ~5 s and ~350 MB in the worker;
-      - the workers read the same file at once: 40-80 MB/s in total with 1, 2 or 4 workers (~160 MB/s
-        for one stream on a 4 GB OME-TIFF of the same drive: another file, so only a hint). A
-        z-projection is 700 MB per channel, so with 12 workers each of them gets one every 105-210 s,
-        around the 120 s that z_projection() waits (extrapolated from 1-4 workers, not run with 12).
-    Related: #12, #70 and #72-#75, the shared z-projection state of the workers.
-
-    Fix (a trial; keep it only if it wins when measured): a monolith retriever.
-      1. One reader in the parent reads every stored frame once, in file order (a stored frame holds
-         both channels) and sends the raw projections of all the channels to the worker with the job,
-         with a bounded window of frames in flight: ~17 MB per frame here, where the ImageFile that
-         stays in the parent was 48 MB. The processors (rescale, photobleach, histogram matching) stay in
-         the workers, with their state. MovieRender #105 is this half.
-      2. The worker gets a facade of the ImageFile (#83) instead of the ImageFile: its metadata, its
-         processors and the images that the reader sent, and no way to open the file.
-      3. Only if 1 and 2 win: cache the raw projections on a local disk (~3 GB per movie).
-    Gate: a whole movie, on a machine with nothing else running, takes less time than today.
-    Tried so far (a first trial in which the nd2 ImageFile pickled slim, where step 2 puts the facade):
-    a byte-identical movie for 3 frames; one reader with preadv read 229 MB/s on an idle drive (6.1 s per
-    movie frame; memory maps gave 28-187 MB/s). Not timed: a whole movie, nor its memory.
-    With the facade (#83), on RpLP2.nd2 (224 GB, 38 frames x 31 planes, 2298x2300, histogram matching on): the
-    ImageFile pickles to 32.3 MB (0.8 s and 84 MB to open) and the facade to 21.2 MB, almost all of it the
-    reference images of the histogram matching, which go with every job either way. A job with the facade and
-    the projections of a frame is 42 MB, against 32 MB today: what the reader in the parent saves is the
-    opening of the ImageFile and the reading in every worker, not the bytes sent. Sending the facade once per
-    worker (the initializer of the pool) would leave the projections as the whole job.
-
----
-
 --- FILE: fileops/image/ops/photobleach_proc.py (photobleach correction) ---
 
 84. [BUG] The image files of one folder share their photobleach statistics
@@ -458,6 +420,12 @@
          of planes for the planes of the file. Tests added. (Resolved 2026-11-05.)
 
   fileops/image/_image_file_facade.py (what a render worker gets of an ImageFile)
+    81.  Every frame job of a render worker opened its own ImageFile and all the workers read the file at once
+         (40-80 MB/s in total from a USB drive). MovieRender #105 is step 1: readers in the process that renders
+         read each frame once and send the workers only its raw projections; #83 is step 2, the facade, which
+         each worker now gets once. Step 3, a cache on a local disk, is left out: the readers read each frame
+         once, and a pre-pass keeps the projections it read in the scratch folder of the render (#105 (f)).
+         Not timed: a whole movie against the old render (the gate). (Resolved 2026-11-10.)
     83.  A render worker got the whole ImageFile (48 MB to pickle for a SoRa .nd2, ~5 s and ~350 MB to open in
          every frame job). It can get an ImageFileFacade(imf) now: the metadata that ImageFileBase declares, the
          processors (copies that point to the facade) and the images that the reader in the parent sends with
@@ -595,6 +563,6 @@
   Security:      0
   Maintenance:   1  (#16)
 
-  Open items:    19  (#14, #16, #25, #26, #27, #29, #33, #50, #55, #76, #77, #78, #81, #84, #85, #86, #87, #89, #90)
-  Resolved:      67  (archive above)
+  Open items:    18  (#14, #16, #25, #26, #27, #29, #33, #50, #55, #76, #77, #78, #84, #85, #86, #87, #89, #90)
+  Resolved:      68  (archive above)
   Last point:    90
