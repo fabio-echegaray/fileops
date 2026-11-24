@@ -12,7 +12,7 @@ from typing_extensions import Annotated
 
 from fileops.image import MicroManagerFolderSeries
 from fileops.image.factory import load_image_file
-from fileops.logger import get_logger
+from fileops.logger import get_logger, set_log_level
 from fileops.pathutils import guess_date_in_path, relpath_from_date
 from fileops.scripts._config_map import sync_config_map
 from fileops.scripts._schema import SCHEMA_SUMMARY, SUMMARY_SCHEMA_VERSION, set_workbook_schema
@@ -20,6 +20,11 @@ from fileops.scripts._utils import read_summary_list, path_relative
 
 log = get_logger(name='summary')
 app = Typer()
+
+
+@app.callback()
+def _main(log_level: str = typer.Option("DEBUG", "--log-level", help="Level of the log output (DEBUG, INFO, WARNING, ...).")):
+    set_log_level(log_level)
 
 _blackliset_suffixes = [".png", ".xml", ".mp4", ".avi", ".cfg", ".txt", ".log", ".py", ".pvsm"]
 

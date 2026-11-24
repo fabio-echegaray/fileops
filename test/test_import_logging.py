@@ -3,11 +3,7 @@ MovieRender included, would otherwise print them whatever the level that its com
 import subprocess
 import sys
 
-import pytest
 
-
-@pytest.mark.xfail(strict=True, reason="FileOps #85: get_logger() sets the root logger to DEBUG on stdout when the "
-                                       "package is imported, and the plugin discovery logs at DEBUG")
 def test_importing_the_package_prints_no_debug_line():
     out = subprocess.run([sys.executable, "-c", "import fileops"], capture_output=True, text=True)
 

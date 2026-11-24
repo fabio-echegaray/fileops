@@ -1,6 +1,6 @@
 ================================================================================
   FileOps (imgfileops) — Bugs & Optimizations
-  Last updated: 2026-11-09
+  Last updated: 2026-11-24
   Status labels: [BUG] confirmed bug
                  [OPT] optimization / code quality
                  [UX]  usability / user-facing improvement
@@ -256,22 +256,6 @@
     0 means 1075 to 460): the four cases above; the whole file comes out at 1074-1075 in every frame.
     Fix: fit the curve on the frame numbers, judge the statistics by the frames of the movie instead of
     counting rows against the frames of the file, and keep an `.xlsx` that covers them; a test per case.
-
----
-
---- FILE: fileops/logger.py, fileops/__init__.py (logging when the package is imported) ---
-
-85. [BUG] Importing fileops prints DEBUG lines, in every process that imports it
-
-    `python -c "import fileops"` prints five `DEBUG:fileops-plugin-engine:...` lines (the plugins
-    found). Every render worker of MovieRender prints them too, whatever level its command line chose,
-    and MovieRender's `test_worker_logging.py::test_importing_the_package_logs_no_debug` fails.
-    Where: the plugin discovery at the end of `fileops/__init__.py` logs at DEBUG (INFO until 9bd864d,
-    2026-11-02), and `get_logger()` (`fileops/logger.py:70`) runs `logging.basicConfig(level=DEBUG,
-    stream=sys.stdout)` by default (`debug=True`), so importing the package sets the root logger to DEBUG.
-    Replicate: `test/test_import_logging.py` (xfail until this is fixed).
-    Fix: `get_logger()` does not configure the root logger; the command-line tools set the level
-    (`set_log_level()`); take the xfail marker off.
 
 ---
 
@@ -548,6 +532,13 @@
          are exact; now exact too (`_roi_from_config_sections()`). Test updated.
          (Resolved 2026-10-30.)
 
+  fileops/logger.py, fileops/__init__.py (logging when the package is imported)
+    85.  Importing fileops printed DEBUG lines in every process that imports it (render workers of MovieRender
+         included): get_logger() ran logging.basicConfig(level=DEBUG) and so set the root logger. It no longer
+         configures the root logger; set_log_level() adds a stdout handler when there is none, and fileops-config
+         and fileops-summary call it through a `--log-level` option (default DEBUG). MovieRender has to call
+         set_log_level() itself. The xfail of test/test_import_logging.py is gone. (Resolved 2026-11-24.)
+
   fileops/image/ops/rescale_proc.py, histogram_match_proc.py, export/config_data_section.py (channels without settings)
     80.  `KeyError: <channel>` when `[DATA] channel` selected channels without a
          [CHANNEL-xx] section (rescale + histogram matching); such channels are
@@ -563,6 +554,6 @@
   Security:      0
   Maintenance:   1  (#16)
 
-  Open items:    18  (#14, #16, #25, #26, #27, #29, #33, #50, #55, #76, #77, #78, #84, #85, #86, #87, #89, #90)
-  Resolved:      68  (archive above)
+  Open items:    17  (#14, #16, #25, #26, #27, #29, #33, #50, #55, #76, #77, #78, #84, #86, #87, #89, #90)
+  Resolved:      69  (archive above)
   Last point:    90
