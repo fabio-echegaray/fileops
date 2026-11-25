@@ -14,6 +14,7 @@ from fileops.image import MicroManagerFolderSeries
 from fileops.image.factory import load_image_file
 from fileops.logger import get_logger, set_log_level
 from fileops.pathutils import guess_date_in_path, relpath_from_date
+from fileops.scripts._config_edit import refresh_config_content
 from fileops.scripts._config_map import sync_config_map
 from fileops.scripts._schema import SCHEMA_SUMMARY, SUMMARY_SCHEMA_VERSION, set_workbook_schema
 from fileops.scripts._utils import read_summary_list, path_relative, read_summary_base, write_summary_base
@@ -299,6 +300,9 @@ def make_summary_and_sync(
         content_path = Path(cfg_folder).parent / "cfg_content.xlsx"
         sync_config_map(content_path, cfg_folder, summary_path=path_csv,
                         relative_to=relative_to, progress_callback=progress_callback)
+        # describe the cfgs already on disk, without touching a Content sheet that has rows
+        refresh_config_content(cfg_folder, content_path, relative_to=relative_to,
+                               only_if_empty=True, progress_callback=progress_callback)
 
     return path_csv
 
