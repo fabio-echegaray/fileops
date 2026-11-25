@@ -11,6 +11,7 @@ from fileops.logger import get_logger
 from fileops.pathutils import guess_date_in_path
 from fileops.scripts._config_latex_table import create_latex_table
 from fileops.scripts._config_map import build_config_map
+from fileops.scripts._utils import read_summary_base, write_summary_base
 from fileops.scripts._schema import (
     CFG_CONTENT_SCHEMA_VERSION,
     SCHEMA_CFG_CONTENT,
@@ -46,11 +47,15 @@ def generate_config_content(
     df_map = build_config_map(ini_path, relative_to=relative_to)
     if progress_callback is not None:
         progress_callback(0, 0, "Saving configuration content spreadsheet...")
+    # the workbook is rewritten from scratch: keep the base recorded by an earlier run
+    base = relative_to if relative_to is not None else (
+        read_summary_base(cfg_file_path) if Path(cfg_file_path).exists() else None)
     with pd.ExcelWriter(cfg_file_path, engine="openpyxl") as writer:
         df_cfg.to_excel(writer, sheet_name="Content", index=False)
         df_map.to_excel(writer, sheet_name="Configs", index=False)
         for sheet in writer.sheets.values():
             sheet.freeze_panes = "A2"
+        write_summary_base(writer.book, base)
         set_workbook_schema(writer.book, SCHEMA_CFG_CONTENT, CFG_CONTENT_SCHEMA_VERSION)
 
     if with_latex_table:

@@ -16,7 +16,7 @@ from fileops.logger import get_logger, set_log_level
 from fileops.pathutils import guess_date_in_path, relpath_from_date
 from fileops.scripts._config_map import sync_config_map
 from fileops.scripts._schema import SCHEMA_SUMMARY, SUMMARY_SCHEMA_VERSION, set_workbook_schema
-from fileops.scripts._utils import read_summary_list, path_relative
+from fileops.scripts._utils import read_summary_list, path_relative, read_summary_base, write_summary_base
 
 log = get_logger(name='summary')
 app = Typer()
@@ -183,6 +183,7 @@ def make(
         for sheet in writer.sheets.values():
             sheet.freeze_panes = "A2"
         writer.book.active = writer.book["Files-Timeseries"]  # Set Active Sheet
+        write_summary_base(writer.book, relative_to)
         set_workbook_schema(writer.book, SCHEMA_SUMMARY, SUMMARY_SCHEMA_VERSION)
 
 
@@ -268,6 +269,7 @@ def merge(
     with pd.ExcelWriter(path_out, engine="openpyxl") as writer:
         dfo.to_excel(writer, sheet_name="Files-Timeseries", index=False)
         writer.sheets["Files-Timeseries"].freeze_panes = "A2"
+        write_summary_base(writer.book, read_summary_base(path_a) or read_summary_base(path_b))
         set_workbook_schema(writer.book, SCHEMA_SUMMARY, SUMMARY_SCHEMA_VERSION)
 
 

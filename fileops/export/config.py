@@ -368,8 +368,31 @@ def _resolve_image_path(img_path: Path, relative_to: Path = None) -> str:
     if img_path.is_absolute():
         return img_path.as_posix()
     if relative_to is not None:
-        return (Path(relative_to) / img_path).as_posix()
+        return _rebase_relative_image(img_path, Path(relative_to)).as_posix()
     return img_path.as_posix()
+
+
+def _rebase_relative_image(img_path: Path, base: Path) -> Path:
+    """Resolve a relative image path against *base*, tolerating a config written for another base.
+
+    Config files made when the user worked from a parent folder hold paths such as
+    ``<base name>/day/dish/x.nd2``. Joining those onto the base duplicates a folder
+    (``<base>/<base name>/day/...``) and the registry would never match the media
+    of the summary. So when the joined path is not on disk, the closest ancestor of
+    *base* that makes the image exist is used; failing that (e.g. the drive is not
+    mounted), the ancestor whose name is the first component of the path.
+    """
+    joined = base / img_path
+    if joined.exists():
+        return joined
+    for ancestor in base.parents:
+        if (ancestor / img_path).exists():
+            return ancestor / img_path
+    if img_path.parts:
+        for ancestor in [base, *base.parents]:
+            if ancestor.name == img_path.parts[0]:
+                return ancestor.parent / img_path
+    return joined
 
 
 def _config_row(cfg, f: Path, img_path: Path, relative_to: Path,

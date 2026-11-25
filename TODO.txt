@@ -1,6 +1,6 @@
 ================================================================================
   FileOps (imgfileops) — Bugs & Optimizations
-  Last updated: 2026-11-24
+  Last updated: 2026-11-25
   Status labels: [BUG] confirmed bug
                  [OPT] optimization / code quality
                  [UX]  usability / user-facing improvement
@@ -539,6 +539,30 @@
          and fileops-summary call it through a `--log-level` option (default DEBUG). MovieRender has to call
          set_log_level() itself. The xfail of test/test_import_logging.py is gone. (Resolved 2026-11-24.)
 
+  fileops/scripts/summary.py & _utils.py (base path of a summary)
+    91.  A summary only held paths relative to `relative_to` and did not say to what, so a GUI reopening it
+         could not recover the base folder (ExperimentTrackerGUI #39). make() now writes a `Settings` sheet
+         (`base_path`, absolute) when given relative_to; read_summary_base() reads it (None for older
+         summaries) and merge() carries it over. Readers and the schema version are unchanged.
+         Tests: test/test_summary_base_path.py. (Resolved 2026-11-24.)
+
+  fileops/scripts/_config_map.py & _config_edit.py (base path of cfg_content.xlsx)
+    92.  The Configs/Content image_path values are relative to `relative_to`, but cfg_content.xlsx did not
+         record it (only the summary does, #91), so with no summary the base was lost. write_config_map()
+         (so sync_config_map()) and generate_config_content() now record it in the same `Settings` sheet and
+         keep a base recorded earlier when not given one. Tests: test/test_summary_base_path.py.
+         (Resolved 2026-11-25.)
+
+  fileops/export/config.py (_resolve_image_path: configs written for another base)
+    93.  Existing cfgs whose `[DATA] image` is relative to a parent of the current base (e.g.
+         `Nikon SoRa (CPF)/day/dish/x.nd2` with the base set to the `Nikon SoRa (CPF)` folder) were joined onto
+         the base, duplicating a folder, so the registry's image_path never matched the summary's and each
+         media file appeared twice (once with the cfg, once blank). _rebase_relative_image() now picks the
+         closest ancestor of the base that makes the image exist, else the ancestor named like the first path
+         component; paths already relative to the base and absolute ones behave as before. Tests:
+         test/test_summary_base_path.py. Not changed: the `image =` line inside the existing .cfg files keeps
+         its old base. (Resolved 2026-11-25.)
+
   fileops/image/ops/rescale_proc.py, histogram_match_proc.py, export/config_data_section.py (channels without settings)
     80.  `KeyError: <channel>` when `[DATA] channel` selected channels without a
          [CHANNEL-xx] section (rescale + histogram matching); such channels are
@@ -548,12 +572,12 @@
 ========================================================================
   SUMMARY
 ================================================================================
-  Bugs:          21  (#12, #27, #41, #44, #58, #59, #63, #64, #65, #66, #69, #70, #72, #73, #74, #75, #82, #84, #85, #89, #90)
+  Bugs:          24  (#12, #27, #41, #44, #58, #59, #63, #64, #65, #66, #69, #70, #72, #73, #74, #75, #82, #84, #85, #89, #90, #91, #92, #93)
   Optimizations: 13  (#11, #14, #25, #26, #33, #56, #57, #62, #76, #81, #83, #86, #88)
   UX:            9  (#29, #42, #43, #50, #55, #71, #77, #78, #87)
   Security:      0
   Maintenance:   1  (#16)
 
   Open items:    17  (#14, #16, #25, #26, #27, #29, #33, #50, #55, #76, #77, #78, #84, #86, #87, #89, #90)
-  Resolved:      69  (archive above)
-  Last point:    90
+  Resolved:      72  (archive above)
+  Last point:    93

@@ -1,7 +1,8 @@
 from pathlib import Path
-from typing import Tuple, List
+from typing import Tuple, List, Optional
 
 import pandas as pd
+from openpyxl import load_workbook
 
 from fileops.scripts._schema import detect_summary_schema
 
@@ -21,6 +22,38 @@ def read_summary_list(path: Path) -> Tuple[pd.DataFrame, pd.DataFrame | None]:
     except (KeyError, ValueError):
         ch = None
     return df, ch
+
+
+SETTINGS_SHEET = "Settings"
+BASE_PATH_KEY = "base_path"
+
+
+def write_summary_base(book, base: Optional[Path]):
+    """Record the base path that the summary's relative paths refer to, in a Settings sheet.
+
+    *book* is an openpyxl workbook. Nothing is written when *base* is None.
+    """
+    if base is None:
+        return
+    if SETTINGS_SHEET in book.sheetnames:
+        del book[SETTINGS_SHEET]
+    ws = book.create_sheet(SETTINGS_SHEET)
+    ws.append(["key", "value"])
+    ws.append([BASE_PATH_KEY, Path(base).absolute().as_posix()])
+
+
+def read_summary_base(path: Path) -> Optional[Path]:
+    """Return the base path stored in a summary workbook, or None if it has none."""
+    book = load_workbook(path, read_only=True)
+    try:
+        if SETTINGS_SHEET not in book.sheetnames:
+            return None
+        for row in book[SETTINGS_SHEET].iter_rows(min_row=2, values_only=True):
+            if row and row[0] == BASE_PATH_KEY and row[1]:
+                return Path(str(row[1]))
+        return None
+    finally:
+        book.close()
 
 
 def _path_relative(path, relative_path) -> Path:

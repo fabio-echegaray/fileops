@@ -15,6 +15,6 @@ from ._schema import (
     read_workbook_schema,
     set_workbook_schema,
 )
-from ._utils import read_summary_list
+from ._utils import read_summary_list, read_summary_base
 from .summary import make as make_summary, merge as merge_summary, markdown as summary_as_markdown
 from .summary import make_summary_and_sync

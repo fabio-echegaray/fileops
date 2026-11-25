@@ -9,7 +9,7 @@ from openpyxl import Workbook, load_workbook
 from fileops.export.config import _read_cfg_file, build_config_list, find_default_files
 from fileops.logger import get_logger
 from fileops.scripts._config_update import rename_movie_filename
-from fileops.scripts._utils import read_summary_list
+from fileops.scripts._utils import read_summary_list, write_summary_base
 
 log = get_logger(name='config_map')
 
@@ -97,8 +97,13 @@ def read_config_map(content_path):
     return df
 
 
-def write_config_map(content_path, df_map):
-    """Replace only the Configs sheet, preserving the Content sheet."""
+def write_config_map(content_path, df_map, relative_to=None):
+    """Replace only the Configs sheet, preserving the Content sheet.
+
+    When *relative_to* is given it is recorded in the Settings sheet, because the
+    registry's image_path values are relative to it; otherwise a base recorded
+    earlier is left as it is.
+    """
     content_path = Path(content_path)
     content_path.parent.mkdir(parents=True, exist_ok=True)
     df = df_map.reset_index(drop=True)
@@ -115,6 +120,7 @@ def write_config_map(content_path, df_map):
     ws.append(list(df.columns))
     for _, row in df.iterrows():
         ws.append([_cell(v) for v in row.tolist()])
+    write_summary_base(book, relative_to)
     book.save(content_path)
 
 
@@ -199,7 +205,7 @@ def sync_config_map(content_path, cfg_root, summary_path=None, relative_to=None,
     out = pd.DataFrame(rows)
     if not out.empty:
         out = out.sort_values(["image_path", "image_series_id"]).reset_index(drop=True)
-    write_config_map(content_path, out)
+    write_config_map(content_path, out, relative_to=relative_to)
     return out
 
 
