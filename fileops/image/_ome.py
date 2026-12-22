@@ -137,7 +137,9 @@ def ome_info(md_ome: OME) -> Iterable[Dict]:
     if md_ome is None:
         raise ValueError
 
-    earliest_aquisition = min(im.acquisition_date for im in md_ome.images)
+    # some images carry no acquisition date (None), which can't be compared; ignore those
+    dates = [im.acquisition_date for im in md_ome.images if im.acquisition_date is not None]
+    earliest_aquisition = min(dates) if dates else None
     if earliest_aquisition is not None:
         earliest_aquisition = earliest_aquisition.strftime("%a %b/%d/%Y, %H:%M:%S")
 
