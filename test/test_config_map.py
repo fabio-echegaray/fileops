@@ -78,6 +78,18 @@ class TestBuildConfigMap(TestConfigMapBase):
             self.assertIn("image_series_id", row.index)
             self.assertNotIn("has_movie", row.index)
 
+    def test_date_column_comes_first_from_the_session_folder_of_the_image(self):
+        self._add_cfg("export_definition.cfg", "20240302 - JupMCh/a.nd2", parent=("scope", "exp1"))
+        self._add_cfg("second.cfg", "nodate/b.nd2", parent=("other", "exp2"))
+
+        df = build_config_map(self.cfg_root)
+
+        self.assertEqual(df.columns[0], "date")
+        dated = df[df["image_path"].str.endswith("20240302 - JupMCh/a.nd2")]
+        undated = df[df["image_path"].str.endswith("nodate/b.nd2")]
+        self.assertEqual(dated["date"].iloc[0], "20240302")
+        self.assertTrue(pd.isna(undated["date"].iloc[0]))
+
     def test_multi_movie_cfg_is_collapsed_to_one_row(self):
         cfg = self._add_cfg("export_definition.cfg", "a.nd2", movie_sections=2)
 

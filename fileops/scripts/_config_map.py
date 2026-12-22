@@ -8,12 +8,13 @@ from openpyxl import Workbook, load_workbook
 
 from fileops.export.config import _read_cfg_file, build_config_list, find_default_files
 from fileops.logger import get_logger
+from fileops.pathutils import guess_date_in_path
 from fileops.scripts._config_update import rename_movie_filename
 from fileops.scripts._utils import read_summary_list, write_summary_base
 
 log = get_logger(name='config_map')
 
-REGISTRY_COLUMNS = ["cfg_folder", "cfg_path", "image_path", "image_series_id"]
+REGISTRY_COLUMNS = ["date", "cfg_folder", "cfg_path", "image_path", "image_series_id"]
 
 
 def _empty_registry() -> pd.DataFrame:
@@ -41,6 +42,15 @@ def _cell(value):
     return value
 
 
+def _with_date(df: pd.DataFrame) -> pd.DataFrame:
+    """(Re)derive the ``date`` column (the 8-digit session date found in image_path)"""
+    df = df.drop(columns=["date"], errors="ignore")
+    if df.empty:
+        df.insert(0, "date", pd.Series(dtype=object))
+        return df
+    return guess_date_in_path(df, date_col_name="image_path")
+
+
 def _image_key(img_path, series) -> tuple:
     return ("" if img_path is None else str(img_path), _coerce_series(series))
 
@@ -65,7 +75,7 @@ def build_config_map(cfg_root, relative_to=None, progress_callback=None):
     """Build the Configs registry DataFrame from the cfg files under cfg_root.
 
     One row per cfg file (multi-MOVIE files collapse to a single row); the
-    columns are cfg_folder, cfg_path, image_path, image_series_id.
+    columns are date, cfg_folder, cfg_path, image_path, image_series_id.
     """
     df = build_config_list(cfg_root, relative_to=relative_to,
                            progress_callback=progress_callback)
@@ -76,6 +86,7 @@ def build_config_map(cfg_root, relative_to=None, progress_callback=None):
     df["image_path"] = df["image_path"].apply(lambda p: relative_image_path(p, relative_to))
     df["cfg_folder"] = df["cfg_path"].apply(lambda p: Path(p).parent.name)
     df = df.drop_duplicates(subset=["cfg_path"], keep="first")
+    df = _with_date(df)
     return df[REGISTRY_COLUMNS].reset_index(drop=True)
 
 
@@ -202,7 +213,8 @@ def sync_config_map(content_path, cfg_root, summary_path=None, relative_to=None,
                     })
                     key_to_row[key] = rows[-1]
 
-    out = pd.DataFrame(rows)
+    out = pd.DataFrame(rows, columns=[c for c in REGISTRY_COLUMNS if c != "date"])
+    out = _with_date(out)
     if not out.empty:
         out = out.sort_values(["image_path", "image_series_id"]).reset_index(drop=True)
     write_config_map(content_path, out, relative_to=relative_to)
