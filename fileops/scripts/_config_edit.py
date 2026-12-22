@@ -83,9 +83,25 @@ def refresh_config_content(
 
     Unlike generate_config_content(), the ``Configs`` registry (including its blank
     candidate rows), the ``Settings`` sheet and the schema stamp are left untouched,
-    so this is safe to call after an update. With *only_if_empty* nothing is done
-    when the sheet already has rows (so pending user edits are never overwritten).
-    Returns True when the sheet was rewritten.
+    so this is safe to call after an update.
+
+    Parameters
+    ----------
+    ini_path: Path,
+        path where media files are located
+    content_path: Path,
+        path of excel spreadsheet
+    relative_to: Path, optional
+        base path to calculate relative paths of media files
+    only_if_empty: bool, optional
+        does not modify the sheet if it has rows (so pending user edits are never overwritten)
+    progress_callback: Callable, optional
+        optional function to be called on progress iteration
+
+    Returns
+    ----------
+    bool
+        Returns True when the sheet was rewritten.
     """
     content_path = Path(content_path)
     if only_if_empty and not _content_sheet_is_empty(content_path):
