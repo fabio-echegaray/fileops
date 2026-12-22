@@ -12,14 +12,20 @@ from typing_extensions import Annotated
 
 from fileops.image import MicroManagerFolderSeries
 from fileops.image.factory import load_image_file
-from fileops.logger import get_logger
+from fileops.logger import get_logger, set_log_level
 from fileops.pathutils import guess_date_in_path, relpath_from_date
+from fileops.scripts._config_edit import refresh_config_content
 from fileops.scripts._config_map import sync_config_map
 from fileops.scripts._schema import SCHEMA_SUMMARY, SUMMARY_SCHEMA_VERSION, set_workbook_schema
-from fileops.scripts._utils import read_summary_list, path_relative
+from fileops.scripts._utils import read_summary_list, path_relative, read_summary_base, write_summary_base
 
 log = get_logger(name='summary')
 app = Typer()
+
+
+@app.callback()
+def _main(log_level: str = typer.Option("DEBUG", "--log-level", help="Level of the log output (DEBUG, INFO, WARNING, ...).")):
+    set_log_level(log_level)
 
 _blackliset_suffixes = [".png", ".xml", ".mp4", ".avi", ".cfg", ".txt", ".log", ".py", ".pvsm"]
 
@@ -178,6 +184,7 @@ def make(
         for sheet in writer.sheets.values():
             sheet.freeze_panes = "A2"
         writer.book.active = writer.book["Files-Timeseries"]  # Set Active Sheet
+        write_summary_base(writer.book, relative_to)
         set_workbook_schema(writer.book, SCHEMA_SUMMARY, SUMMARY_SCHEMA_VERSION)
 
 
@@ -263,6 +270,7 @@ def merge(
     with pd.ExcelWriter(path_out, engine="openpyxl") as writer:
         dfo.to_excel(writer, sheet_name="Files-Timeseries", index=False)
         writer.sheets["Files-Timeseries"].freeze_panes = "A2"
+        write_summary_base(writer.book, read_summary_base(path_a) or read_summary_base(path_b))
         set_workbook_schema(writer.book, SCHEMA_SUMMARY, SUMMARY_SCHEMA_VERSION)
 
 
@@ -292,6 +300,9 @@ def make_summary_and_sync(
         content_path = Path(cfg_folder).parent / "cfg_content.xlsx"
         sync_config_map(content_path, cfg_folder, summary_path=path_csv,
                         relative_to=relative_to, progress_callback=progress_callback)
+        # describe the cfgs already on disk, without touching a Content sheet that has rows
+        refresh_config_content(cfg_folder, content_path, relative_to=relative_to,
+                               only_if_empty=True, progress_callback=progress_callback)
 
     return path_csv
 

@@ -41,11 +41,21 @@ def get_shared_state():
 
 
 def reset_shared_state():
-    """Clears the shared state between renders so stale cache entries don't persist."""
-    if __s_dict is not None:
-        __s_dict.clear()
-    if __s_list is not None:
-        del __s_list[:]
+    """Clears the shared state between renders so stale cache entries don't persist.
+
+    Must be called when no render process is alive. The lock and the semaphore are replaced instead of reused: a
+    worker that died while holding the lock (or while a projection thread of it held a semaphore permit) would
+    otherwise leave every later render of the batch waiting for ever or without projection threads.
+    """
+    global __s_lock, __s_sem
+
+    if _manager is None:
+        return
+
+    __s_lock = _manager.Lock()
+    __s_sem = _manager.Semaphore(os.cpu_count())
+    __s_dict.clear()
+    del __s_list[:]
 
 
 # check for plugins
@@ -59,7 +69,7 @@ log = get_logger(name='fileops-plugin-engine')
 # load all types
 config_type_plugins = entry_points(group='fileops.plugins.config.types')
 for dp in config_type_plugins:
-    log.info(f"found plugin for header {dp.name} ({dp.value})")
+    log.debug(f"found plugin for header {dp.name} ({dp.value})")
 
 header_reader_plugins = entry_points(group='fileops.plugins.config.header_readers')
-log.info(f"Found {len(header_reader_plugins)} configuration section parsers. ({[hr.name for hr in header_reader_plugins]})")
+log.debug(f"Found {len(header_reader_plugins)} configuration section parsers. ({[hr.name for hr in header_reader_plugins]})")

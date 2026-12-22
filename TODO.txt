@@ -1,6 +1,6 @@
 ================================================================================
   FileOps (imgfileops) — Bugs & Optimizations
-  Last updated: 2026-10-14
+  Last updated: 2026-11-25
   Status labels: [BUG] confirmed bug
                  [OPT] optimization / code quality
                  [UX]  usability / user-facing improvement
@@ -38,17 +38,6 @@
     Fix: reuse fileops.logger.set_log_level("DEBUG" if verbose else "INFO")
     (added 2026-10-08), the same shared helper the movierender CLI callback
     uses; call it in the *_cli wrappers when --verbose is passed.
-
----
-
---- FILE: fileops/image/_shared_zproj_state_mixin.py ---
-
-12. [BUG] lock.acquire() without timeout (lines 195, 204, 249)
-
-    Three bare acquire() calls in _zproject() can hang forever if the
-    lock is held by a crashed or stuck process.
-
-    Fix: add timeout=30 to all three calls and continue on failure.
 
 ---
 
@@ -161,6 +150,147 @@
 
 ---
 
+--- FILE: docs/main.md & fileops/export/_roi.py (ROI geometry docs) ---
+
+77. [UX] ROI docs do not say what X and Y mean in Rectangle(X,Y,W,H) / Square(X,Y,A)
+
+    Comment in docs/main.md ("ROI" section): "unclear what X and Y means".
+    parse_static_geometry() (_roi.py) builds the shape through rectangle_roi()
+    with center_is_middle=True, so (X, Y) is the *centre* of the shape, not the
+    top-left corner, but the documentation never says so.
+
+    Fix: document in docs/main.md that X, Y is the centre (in pixels, or with
+    a unit), W/H the full width/height and A the side length; add a one-line
+    example, and mention the origin/orientation of the image axes.
+
+---
+
+--- FILE: fileops/export/_roi.py & docs/main.md (ROI geometry parameters) ---
+
+78. [UX] `center_is_middle` cannot be set from the cfg, and its name is confusing
+
+    Comment in docs/main.md: "missing parameter center_is_middle. Also, if you
+    think about it, the parameter name makes no sense!". rectangle_roi()
+    (_roi.py:40) accepts center_is_middle=True, but parse_static_geometry()
+    never passes it, so a cfg cannot place a ROI by its top-left corner. The
+    name also reads as a question about the middle rather than saying how
+    (X, Y) is anchored.
+
+    Fix: expose an anchor option in the ROI section (e.g. `anchor = center |
+    top-left`, default center to keep current behaviour), thread it through
+    parse_static_geometry()/rectangle_roi_following(), rename the Python
+    argument accordingly (keeping center_is_middle as a deprecated alias), and
+    document it; add tests for both anchors.
+
+---
+
+--- FILE: fileops/image/ops/_image_rescale.py (rescale) ---
+
+76. [OPT] rescale() computes np.percentile on every call, even when not needed
+
+    In the `rescale = True` branch, `p_min, p_max = np.percentile(img, (1, 99))`
+    is evaluated eagerly, and only used as the fallback when rescale_min /
+    rescale_max are absent (and in a debug log line). With both limits given,
+    which is the normal case, this is a full-image sort per channel per frame
+    for nothing. Found while replicating rescale() in the MovieRenderGUI
+    compositor (src/gui/compositor.py), which had to avoid it to stay
+    interactive on large images.
+
+    Fix: compute the percentiles lazily, only for the missing limit(s), and
+    keep them out of the debug message.
+
+---
+
+--- FILE: fileops/image/ops/photobleach_proc.py (photobleach correction) ---
+
+84. [BUG] The image files of one folder share their photobleach statistics
+
+    `PhotoBleachProcessor` keeps the mean intensity of every frame and channel in
+    `photobleach_s<series>ch<channel>.safe_to_delete.xlsx` and `photobleach_s<series>.safe_to_delete.temp`,
+    in the folder of the image file (`construct_data()`, `calc_stats_of_timepoint()`). The name has the
+    series and the channel but not the image file, so two files of a folder with the same series read and
+    write the same files.
+    Replicate (`test/test_photobleach_shared_folder.py`: a stand-in for the image file, 3 tests marked xfail
+    until this is fixed and 3 controls that pass): once a first file has its model, a second file of the
+    folder
+      - is "ready" at its first load, with the curve of the first one (a stack that hardly bleaches gets
+        +43% at frame 3 and +65% at frame 7; synthetic);
+      - if it has more frames, removes the `.xlsx` of the first one (`construct_data()` drops a file that
+        has fewer frames than the image asks for);
+      - never records statistics of its own.
+    Seen in the cfg tree: `Nikon SoRa (CPF)/20250508/dish-1` (`... JupmCh.nd2` and `... JupmCh001.nd2`, 6
+    frames each, both with a series 0) and `20260211 - eGFP-Cid, His2AV-RFP -- +/dish-1` (16 and 31 frames).
+    Neither folder has statistics files now, so the damage of past renders cannot be seen.
+
+    Fix: put the file name in the names (`photobleach_<file stem>_s0ch00....`); files with the old names are
+    ignored (they are `safe_to_delete`: the next render records them again); take the xfail marker off the
+    3 tests.
+
+89. [BUG] Every curve that photobleach fits leaves its figure open in the process that renders
+
+    `plot_photobleach_curve()` draws the curve of a channel in a new `plt.figure()`, saves it to
+    `photobleach_s<series>ch<channel>.safe_to_delete.pdf` and never closes it. `photobleach_correct()` calls
+    it for each channel whose PDF does not exist yet, so a movie whose curve is fit for the first time
+    leaves one figure per channel in pyplot until the process ends; in MovieRender that is the process
+    that renders (the pre-pass and the reading of the cfg fit there), for the rest of a `folder` batch.
+    Replicate (2026-11-09, the stand-in of `test/test_processor_prepass.py`, 2 channels): fitting 3 movies
+    leaves 6 figures open (`plt.get_fignums()`, none before); loading one of them again (curve and PDF
+    there) adds none; 50 curves of 41 frames add 58 MiB of RSS (1.2 MiB each); the suite prints matplotlib's
+    "More than 20 figures have been opened" from `plot_photobleach_curve()`.
+    Fix: close the figure once it is saved; a test that a fit leaves no figure open.
+
+90. [BUG] Photobleach is wrong or missing for a movie of a part of the frames of its file
+
+    `PhotoBleachProcessor` judges its statistics against the frames of the file (`imf.n_frames`), fits the
+    curve on the positions of the rows (`photobleach_fit()`: x = 0, 1, 2, ...) and evaluates it at the
+    frame number (`process()`). For a cfg that renders a part of the frames:
+      - `photobleach_correct()` does not fit when the rows of all the channels together are fewer than the
+        frames of the file: frames 0..2 of 8, with 2 channels, are never corrected;
+      - a part that does not start at frame 0 is corrected at the wrong place of the curve: frames 3..7 of 8
+        come out with means 827, 783, 751, 727, 709 (raw 659, 585, 531, 490, 460) instead of one mean;
+      - `construct_data()` removes an `.xlsx` that does not reach the last frame of the file, so every
+        render of frames 0..4 of 8 fits the curve again (in MovieRender, a pre-pass every time);
+      - without a pre-pass (the layouts that MovieRender draws in its main process), the statistics that a
+        render records count only when a channel has them for every frame of the file: never for a part.
+    Replicate (2026-11-09, the stand-in of `test/test_processor_prepass.py`: 8 frames, 2 channels, channel
+    0 means 1075 to 460): the four cases above; the whole file comes out at 1074-1075 in every frame.
+    Fix: fit the curve on the frame numbers, judge the statistics by the frames of the movie instead of
+    counting rows against the frames of the file, and keep an `.xlsx` that covers them; a test per case.
+
+---
+
+--- FILE: test/test_config_cli.py, test/test_summary_cli.py (command-line tests) ---
+
+86. [OPT] Seven command-line tests never run: their arguments are paths of the lab machine
+
+    `test_config_cli.py` (4) and `test_summary_cli.py` (3) are marked `unittest.skip`: their arguments
+    are `/media/lab/Data/...` and `/media/lab/cache/export/...`, so the `config` and `summary` commands
+    they call (generate, update, edit, make, markdown, ...) have no test that runs.
+    Replicate: `pytest -rs test/test_config_cli.py test/test_summary_cli.py`: 7 skipped, reason "FileOps #86".
+    Fix: build their input (a few cfg files, a small summary) in a temporary folder, as the other tests
+    do, and drop the skip markers.
+
+---
+
+--- FILE: fileops/export/config_data_section.py (image processors of a [DATA] section) ---
+
+87. [UX] Nothing says that histogram matching or an automatic rescale undoes the photobleach correction
+
+    The processors run photobleach -> rescale -> histogram matching. The correction adds a constant to
+    each frame; histogram matching maps each frame onto the distribution of the reference frame by the
+    order of its pixel values, which a constant does not change; the automatic rescale (the 1-99%
+    percentiles of each frame, for a channel without `rescale_min`/`rescale_max`) moves with the constant
+    too. All 5 defaults.cfg of the user's tree turn on all three.
+    Measured (2026-11-06, `20250508 - SqhGFP-JupmCh.nd2`, all 6 frames, 2 channels): with histogram
+    matching the corrected render (+3 to +21 counts) draws pixel-identical frames to the uncorrected one;
+    with the automatic rescale alone 8 of the 12 images are identical and the other 4 differ by 1 grey
+    level of 65535 in 0.02-0.8% of their pixels. A fixed rescale range keeps the correction.
+    Replicate: `test/test_photobleach_with_histogram_matching.py` (two tests xfail until this is done).
+    Fix: `config_data_section.py` logs a warning when photobleach is on with histogram matching, or with
+    the automatic rescale of a channel (naming the channels); take the xfail markers off.
+
+---
+
 ========================================================================
   RESOLVED — ARCHIVE
 ================================================================================
@@ -250,12 +380,63 @@
          4f45a6c, 2026-08-07.)
     13.  The consumer waited for the background z-projection with a time.sleep(2)
          polling loop, burning a thread for up to 120 s. (Resolved 2026-09-15.)
+    70.  Follow-up to #13: polling latency still throttled parallel renders (consumer
+         sleep(2), producer sleep(10) while 20 projections wait, vs. 0.3 s per projection),
+         ~3 frames/min on a 240-frame movie; now 0.05 s / 0.25 s, ~25 frames/min. (Resolved 2026-10-14.)
+    12.  Bare lock.acquire() calls without a timeout could wait for ever on a lock held by a crashed or
+         stuck process; all use of the shared lock now goes through _locked(), which releases it on any
+         exception and raises SharedStateTimeoutError after 120 s. (Resolved 2026-10-15, with #72.)
+    72.  Deadlock of the parallel render (12 workers + Manager idle for 11 h at the start of a movie):
+         _zprj_populate_state() filled the shared state key by key without the lock, so a worker that
+         arrived half-way looked up a key that was not there yet; the KeyError flew between the bare
+         acquire()/release() of z_projection() and the lock was never released (reproduced: 3 hangs in
+         287 rounds of 12 workers). The state is now filled in one critical section and a key that is
+         not in it raises FrameNotFoundError. Tests added. (Resolved 2026-10-15.)
+    73.  _zproject() died on any exception other than FrameNotFoundError (or on a queued key missing from
+         the state, holding the lock), leaving its key 'calculating' (the consumer waited 120 s) and its
+         semaphore permit lost for the rest of the batch; the key is now marked 'fail' with the reason,
+         which the consumer reports, and the permit is always returned. Tests added. (Resolved 2026-10-15.)
+    82.  z_projection() ignored `projection` when the shared cache was on (always max) and `z_subset`
+         always: in a MOVIE `zstack_fn = all-min` came out as max and a `zstack` subset projected the planes
+         of ImageFile.z_subset instead (seen with CompositeRGBImage on a fake stack). The shared state is now
+         computed for the first request, and a request that differs from it (as_8bit too) is computed by whoever
+         asks and leaves the state alone; a request without a projection still asks for max, one without a list
+         of planes for the planes of the file. Tests added. (Resolved 2026-11-05.)
+
+  fileops/image/_image_file_facade.py (what a render worker gets of an ImageFile)
+    81.  Every frame job of a render worker opened its own ImageFile and all the workers read the file at once
+         (40-80 MB/s in total from a USB drive). MovieRender #105 is step 1: readers in the process that renders
+         read each frame once and send the workers only its raw projections; #83 is step 2, the facade, which
+         each worker now gets once. Step 3, a cache on a local disk, is left out: the readers read each frame
+         once, and a pre-pass keeps the projections it read in the scratch folder of the render (#105 (f)).
+         Not timed: a whole movie against the old render (the gate). (Resolved 2026-11-10.)
+    83.  A render worker got the whole ImageFile (48 MB to pickle for a SoRa .nd2, ~5 s and ~350 MB to open in
+         every frame job). It can get an ImageFileFacade(imf) now: the metadata that ImageFileBase declares, the
+         processors (copies that point to the facade) and the images that the reader in the parent sends with
+         serve(); a read of the file, or an image that was not sent, raises NotServedError. Its own part of a
+         pickle is light for every format; the state of the processors goes along (21 MB of reference images
+         for the histogram matching of RpLP2.nd2). Tests added; the two-col frame of RpLP2.nd2 drawn from it
+         equals the one drawn from the ImageFile. Step 2 of #81, used by MovieRender #105. (Resolved 2026-11-05.)
+
+  fileops/__init__.py (shared state of the render processes)
+    74.  reset_shared_state() cleared the dict and the list without the lock and kept the lock and the
+         semaphore, so a worker killed while holding either of them poisoned every later movie of a
+         folder batch; both are now replaced between renders. Test added. (Resolved 2026-10-15.)
+
+  fileops/image/ops/_z_projection.py (memory of the projections)
+    75.  z_projection() read every z-plane into a list and copied that into a volume before reducing it:
+         1.4 GB per projection for 83 planes of 2048x2048 uint16 (SoRa .nd2), in each of the 12 render
+         workers at once, on an 18 GB machine; the swap filled up and the projections stayed 'calculating'
+         past the 120 s that the consumers wait. max and min are now a running reduction (26 MB, same
+         result); mean, std, median and sum still need the volume. Tests added. (Resolved 2026-10-15.)
 
   fileops/image (metadata & pixel-size calibration)
     15.  _load_metadata() never set _md_frames/_md_timestamps when the metadata
          file was missing, crashing save_metadata_to_disk(); now set in the error branch.
     37.  MicroManager's "no calibration" sentinel (XResolution = 2**32-1) was read
          as 429496.73 px/um; now treated as uncalibrated with a 1.0 fallback.
+    68.  OME images without PhysicalSizeX/Y crashed ome_image_info() with float(None);
+         now 1.0 um/px + warning, like #37. Test added. (Resolved 2026-10-14.)
     41.  OME-TIFFs from bioformats/Fiji failed to load (Timedelta, plane keys,
          histogram, double init); all fixed. (Resolved 2026-09-24.)
     41c. Follow-ups: generic ImageJ-hyperstack fallback when md_ome is None,
@@ -282,6 +463,22 @@
          FileNotFoundError for ROI sections; now resolved as a file or section.
     42.  ROI `geometry` was pixels-only; values may now carry units
          (um/nm/mm/m) converted at parse time via pix_per_um. (Resolved 2026-09-24.)
+    71.  A missing image file was logged as ERROR and then raised with the same text, so
+         callers that log the exception (movierender folder) printed it twice; it is now
+         only raised. (Resolved 2026-10-14.)
+
+  fileops/image/ops/photobleach_proc.py
+    69.  Photobleach correction crashed with KeyError: 'channel' when the file metadata
+         reported n_frames == 0 (empty data list -> column-less DataFrame); it now
+         falls back to "not enough data". (Resolved 2026-10-14.)
+
+  fileops/image/ops & image_file.py (processors that need the whole movie)
+    88.  Photobleach only recorded its statistics in a first render and corrected the second: a processor
+         that needs every frame before its first one had no way to get them. ImageProcessor has hooks for a
+         pre-pass (needs_prepass(), prepass(mdi), prepass_done()), reached through ImageFile (a frame goes to
+         the first processor that needs it, through the ones before it); photobleach fits on the frames handed
+         over, histogram matching builds its reference again, and the unused precalc() is removed. Used by
+         MovieRender #105 (f). Tests added. (Resolved 2026-11-06.)
 
   fileops/image/ops/_image_rescale.py & fileops/export/config_channel_section.py
     43.  Gamma and rescale were mutually exclusive; they now coexist as
@@ -330,15 +527,65 @@
     64.  `series = 0` reset: not reproducible — edit_config_content() never writes
          `series` and layered defaults.cfg values read back intact; test added. (Closed 2026-10-14.)
 
+  fileops/export/config_data_section.py (ROI ids)
+    79.  `[DATA] roi = <id>` matched ROI sections ignoring case while the other ids
+         are exact; now exact too (`_roi_from_config_sections()`). Test updated.
+         (Resolved 2026-10-30.)
+
+  fileops/logger.py, fileops/__init__.py (logging when the package is imported)
+    85.  Importing fileops printed DEBUG lines in every process that imports it (render workers of MovieRender
+         included): get_logger() ran logging.basicConfig(level=DEBUG) and so set the root logger. It no longer
+         configures the root logger; set_log_level() adds a stdout handler when there is none, and fileops-config
+         and fileops-summary call it through a `--log-level` option (default DEBUG). MovieRender has to call
+         set_log_level() itself. The xfail of test/test_import_logging.py is gone. (Resolved 2026-11-24.)
+
+  fileops/scripts/summary.py & _utils.py (base path of a summary)
+    91.  A summary only held paths relative to `relative_to` and did not say to what, so a GUI reopening it
+         could not recover the base folder (ExperimentTrackerGUI #39). make() now writes a `Settings` sheet
+         (`base_path`, absolute) when given relative_to; read_summary_base() reads it (None for older
+         summaries) and merge() carries it over. Readers and the schema version are unchanged.
+         Tests: test/test_summary_base_path.py. (Resolved 2026-11-24.)
+
+  fileops/scripts/_config_map.py & _config_edit.py (base path of cfg_content.xlsx)
+    92.  The Configs/Content image_path values are relative to `relative_to`, but cfg_content.xlsx did not
+         record it (only the summary does, #91), so with no summary the base was lost. write_config_map()
+         (so sync_config_map()) and generate_config_content() now record it in the same `Settings` sheet and
+         keep a base recorded earlier when not given one. Tests: test/test_summary_base_path.py.
+         (Resolved 2026-11-25.)
+
+  fileops/export/config.py (_resolve_image_path: configs written for another base)
+    93.  Existing cfgs whose `[DATA] image` is relative to a parent of the current base (e.g.
+         `Nikon SoRa (CPF)/day/dish/x.nd2` with the base set to the `Nikon SoRa (CPF)` folder) were joined onto
+         the base, duplicating a folder, so the registry's image_path never matched the summary's and each
+         media file appeared twice (once with the cfg, once blank). _rebase_relative_image() now picks the
+         closest ancestor of the base that makes the image exist, else the ancestor named like the first path
+         component; paths already relative to the base and absolute ones behave as before. Tests:
+         test/test_summary_base_path.py. Not changed: the `image =` line inside the existing .cfg files keeps
+         its old base. (Resolved 2026-11-25.)
+
+  fileops/scripts/_config_edit.py & summary.py (Content sheet of cfg_content.xlsx)
+    94.  The Content sheet stayed empty after a scan and stale after an update: only generate_config_content()
+         wrote it, and that rewrites the whole workbook (dropping the blank Configs candidates). New
+         refresh_config_content(ini_path, content_path, relative_to, only_if_empty) rewrites just the Content
+         sheet, keeping Configs, Settings and the schema stamp. make_summary_and_sync() calls it with
+         only_if_empty=True (never overwrites pending edits). Tests: ExperimentTrackerGUI
+         tests/test_registry_seeding_and_base.py::TestContentSheetRefresh. (Resolved 2026-11-25.)
+
+  fileops/image/ops/rescale_proc.py, histogram_match_proc.py, export/config_data_section.py (channels without settings)
+    80.  `KeyError: <channel>` when `[DATA] channel` selected channels without a
+         [CHANNEL-xx] section (rescale + histogram matching); such channels are
+         now skipped (one warning each; references only for channels with
+         settings). Tests added. (Resolved 2026-11-02.)
+
 ========================================================================
   SUMMARY
 ================================================================================
-  Bugs:          10  (#12, #27, #41, #44, #58, #59, #63, #64, #65, #66)
-  Optimizations: 8  (#11, #14, #25, #26, #33, #56, #57, #62)
-  UX:            5  (#29, #42, #43, #50, #55)
+  Bugs:          25  (#12, #27, #41, #44, #58, #59, #63, #64, #65, #66, #69, #70, #72, #73, #74, #75, #82, #84, #85, #89, #90, #91, #92, #93, #94)
+  Optimizations: 13  (#11, #14, #25, #26, #33, #56, #57, #62, #76, #81, #83, #86, #88)
+  UX:            9  (#29, #42, #43, #50, #55, #71, #77, #78, #87)
   Security:      0
   Maintenance:   1  (#16)
 
-  Open items:    10  (#12, #14, #16, #25, #26, #27, #29, #33, #50, #55)
-  Resolved:      55  (archive above)
-  Last point:    67
+  Open items:    17  (#14, #16, #25, #26, #27, #29, #33, #50, #55, #76, #77, #78, #84, #86, #87, #89, #90)
+  Resolved:      73  (archive above)
+  Last point:    94

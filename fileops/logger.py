@@ -74,7 +74,6 @@ def get_logger(*args, debug=True, summarize=False, name="default", log_path=None
 
     if len(args) == 1 and name == "default":
         name = args[0]
-    logging.basicConfig(level=logging.DEBUG if debug else logging.INFO, stream=sys.stdout)
     log = LogMixin(name, debug=debug, summarize=summarize, formatter=formatter)
 
     return log.logger
@@ -105,7 +104,9 @@ def silence_loggers(loggers=None, output_log_file=None, debug=True, formatter=_f
 
 
 def set_log_level(level: str = "INFO"):
-    """Set the level of the root logger and its handlers.
+    """Set the level of the root logger and its handlers, adding a stdout handler if there is none.
+
+    Importing the package never configures the root logger: the command-line tools call this.
 
     Controls the output of every logger that writes to the root handlers (the
     default path for loggers created via get_logger). Gating the handlers as
@@ -117,6 +118,8 @@ def set_log_level(level: str = "INFO"):
     if not isinstance(normalized, int):
         raise ValueError(f"Unknown log level {level!r}")
     root = logging.getLogger()
+    if not root.handlers:
+        logging.basicConfig(level=normalized, stream=sys.stdout)
     root.setLevel(normalized)
     for handler in root.handlers:
         handler.setLevel(normalized)

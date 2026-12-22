@@ -3,7 +3,7 @@ import unittest
 
 class TestSummaryMake(unittest.TestCase):
 
-    @unittest.skip("Requires hardcoded lab paths")
+    @unittest.skip("FileOps #86: requires hardcoded lab paths")
     def test_make(self):
         from typer.testing import CliRunner
         from fileops.scripts.summary import app
@@ -15,7 +15,7 @@ class TestSummaryMake(unittest.TestCase):
 
 class TestSummaryMarkdown(unittest.TestCase):
 
-    @unittest.skip("Requires hardcoded lab paths")
+    @unittest.skip("FileOps #86: requires hardcoded lab paths")
     def test_generate_markdown(self):
         from typer.testing import CliRunner
         from fileops.scripts.summary import app
@@ -27,7 +27,7 @@ class TestSummaryMarkdown(unittest.TestCase):
 
 class TestSummaryMerge(unittest.TestCase):
 
-    @unittest.skip("Requires hardcoded lab paths")
+    @unittest.skip("FileOps #86: requires hardcoded lab paths")
     def test_merge(self):
         from typer.testing import CliRunner
         from fileops.scripts.summary import app

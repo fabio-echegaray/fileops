@@ -33,6 +33,14 @@ def to_pandas_unit(ome_unit: UnitsTime) -> str:
     raise ValueError(f"Pandas Timedelta does not natively support {ome_unit.value}")
 
 
+def _physical_size(value, axis: str, im: Image) -> float:
+    """OME PhysicalSize<axis> is optional; uncalibrated images fall back to 1.0 px/um."""
+    if value is None:
+        log.warning(f"OME image {im.name!r} has no PhysicalSize{axis}; assuming uncalibrated (1.0 um/pixel).")
+        return 1.0
+    return float(value)
+
+
 def ome_image_info(im: Image) -> Dict:
     channels = im.pixels.channels
 
@@ -41,8 +49,8 @@ def ome_image_info(im: Image) -> Dict:
     size_z = int(im.pixels.size_z)
     size_t = int(im.pixels.size_t)
     size_c = int(im.pixels.size_c)
-    physical_size_x = float(im.pixels.physical_size_x)
-    physical_size_y = float(im.pixels.physical_size_y)
+    physical_size_x = _physical_size(im.pixels.physical_size_x, "X", im)
+    physical_size_y = _physical_size(im.pixels.physical_size_y, "Y", im)
     physical_size_z = float(im.pixels.physical_size_z) if im.pixels.physical_size_z is not None else np.nan
     size_x_unit = im.pixels.physical_size_x_unit
     size_y_unit = im.pixels.physical_size_y_unit
@@ -129,7 +137,9 @@ def ome_info(md_ome: OME) -> Iterable[Dict]:
     if md_ome is None:
         raise ValueError
 
-    earliest_aquisition = min(im.acquisition_date for im in md_ome.images)
+    # some images carry no acquisition date (None), which can't be compared; ignore those
+    dates = [im.acquisition_date for im in md_ome.images if im.acquisition_date is not None]
+    earliest_aquisition = min(dates) if dates else None
     if earliest_aquisition is not None:
         earliest_aquisition = earliest_aquisition.strftime("%a %b/%d/%Y, %H:%M:%S")
 

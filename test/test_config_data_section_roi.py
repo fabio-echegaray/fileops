@@ -81,13 +81,13 @@ class TestRoiFromConfigSections:
         roi = _roi_from_config_sections(cfg, "roi_um", pix_per_um=9.35)
         assert (roi.left, roi.top, roi.right, roi.bottom) == (-93, -93, 281, 468)
 
-    def test_match_by_header_case_insensitive(self):
+    def test_match_by_header_is_case_sensitive(self):
         cfg = self._cfg(
             "[roi_001]\n"
             "geometry = Square(0,0,10)\n"
         )
-        roi = _roi_from_config_sections(cfg, "ROI_001")
-        assert isinstance(roi, ImagejRoi)
+        assert isinstance(_roi_from_config_sections(cfg, "roi_001"), ImagejRoi)
+        assert _roi_from_config_sections(cfg, "ROI_001") is None
 
     def test_no_match_returns_none(self):
         cfg = self._cfg(
